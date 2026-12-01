@@ -8,6 +8,7 @@ embedding app doesn't know gets nothing, not the operator's vault."""
 from __future__ import annotations
 
 import asyncio
+import re
 import subprocess
 from contextvars import ContextVar
 from pathlib import Path
@@ -453,3 +454,32 @@ def test_hosted_dashboard_shows_only_the_viewers_workspace(world) -> None:
     assert "Alice" in wikis.text and "Bob" not in wikis.text
     assert "Commit not found" in commit.text  # Bob's commit isn't in Alice's repository
     assert "Australia/Perth" in health.text and "Kintex account" in health.text
+
+
+def test_review_in_the_hosted_dashboard_is_each_viewers_own(world) -> None:
+    """Review in an embedding app: the app's CSRF value, the app's word for vaults, and
+    nobody else's changes (both workspaces have a vault called "notes")."""
+    run(calls(world, "alice", ("write_note", {"path": "Plan", "content": "from Claude\n", "vault": "notes"})))
+
+    async def check() -> None:
+        server = hosted_dashboard(world)
+        app = server.http_app(path="/mcp", stateless_http=True)
+        async with app.router.lifespan_context(app):
+            transport = httpx2.ASGITransport(app=Embed(app, world["spaces"]))
+            async with httpx2.AsyncClient(transport=transport, base_url=BASE_URL) as web:
+                alice, bob = {"x-test-user": "alice"}, {"x-test-user": "bob"}
+                page = await web.get("/dash/wikis/changes", headers=alice)
+                assert "Plan.md" in page.text and "from Claude" in page.text
+                main = page.text.split("<main>", 1)[1].split("</main>", 1)[0]
+                assert "vault" not in re.sub(r"<[^>]+>", "", main).lower()
+                assert "Plan.md" not in (await web.get("/dash/wikis/changes", headers=bob)).text
+                form = {"vault": "notes", "path": "Plan.md"}
+                assert (await web.post("/dash/wikis/accept", data={**form, "csrf": "wrong"},
+                                       headers=alice)).status_code == 403
+                await web.post("/dash/wikis/accept", data={**form, "csrf": "csrf-token"}, headers=bob)
+                assert "Plan.md" in (await web.get("/dash/wikis/changes", headers=alice)).text
+                resp = await web.post("/dash/wikis/accept", data={**form, "csrf": "csrf-token"}, headers=alice)
+                assert resp.status_code == 303
+                assert "Nothing to review" in (await web.get("/dash/wikis/changes", headers=alice)).text
+
+    run(check())
