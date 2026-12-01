@@ -292,3 +292,32 @@ def test_off_without_git_sync(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("OBSIDIAN_EXTRA_VAULTS", raising=False)
     with use_vault(None):
         assert not review.available() and review.changes() == [] and review.saves() == []
+
+
+def test_two_servers_on_one_repository_both_push_their_review(env, tmp_path: Path, monkeypatch) -> None:
+    """Two clones of one repository (a self-hosted server and a hosted one, say) each keep
+    their own review state, and each push goes through without a force."""
+    one, two = str(env["server"]), str(tmp_path / "server2")
+
+    def on(server: str) -> None:
+        monkeypatch.setenv("OBSIDIAN_VAULT", server)
+        env["server"] = Path(server)
+
+    agent_write(env, "A.md", "a\n")
+    with use_vault(None):
+        assert review.accept(["A.md"]) is None
+    on(two)
+    sync.bootstrap_all()
+    agent_write(env, "B.md", "b\n")
+    with use_vault(None):
+        assert review.accept(["B.md"]) is None  # on top of the first server's: a fast-forward
+    on(one)
+    agent_write(env, "C.md", "c\n")
+    with use_vault(None):
+        assert review.accept(["C.md"]) is None  # the second server pushed in between
+        assert review.changes() == [Change("B.md", "new")]  # this server's own review
+    assert remote_ref(env, "kintex/state") == git("rev-parse", "kintex/state", cwd=Path(one)).strip()
+    on(two)
+    with use_vault(None):
+        save, error = review.save_state("from two")
+        assert error is None and review.changes() == []

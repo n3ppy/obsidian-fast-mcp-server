@@ -358,11 +358,30 @@ def _push(*refs: str) -> str | None:
     reported: the review state is safe in the server's clone and goes with the next push."""
     if not sync.is_enabled():
         return None
+    root = vault_root()
     specs = [f"{_state_ref()}:{_state_ref()}", *[f"{r}:{r}" for r in refs]]
-    result = sync._git("push", "origin", *specs, cwd=vault_root(), check=False)  # noqa: SLF001
+    result = sync._git("push", "origin", *specs, cwd=root, check=False)  # noqa: SLF001
+    if result.returncode != 0 and _on_top_of_theirs():
+        result = sync._git("push", "origin", *specs, cwd=root, check=False)  # noqa: SLF001
     if result.returncode != 0:
         return (result.stderr or result.stdout).strip() or "push failed"
     return None
+
+
+def _on_top_of_theirs() -> bool:
+    """Another server reviewing the same repository (a second clone of it) pushed its own
+    review branch. Keep this server's review state, as a merge on top of theirs, so the push
+    goes through without a force. True when there's something new to push."""
+    remote = f"refs/remotes/origin/{state_branch()}"
+    fetch = sync._git("fetch", "origin", f"+{_state_ref()}:{remote}", cwd=vault_root(), check=False)  # noqa: SLF001
+    theirs, ours = _rev(remote), _rev(_state_ref())
+    if fetch.returncode != 0 or not theirs or not ours or _is_ancestor(theirs, ours):
+        return False
+    found = _SEEN_RE.findall(_out("log", "-1", "--format=%B", ours))
+    message = f"Keep this server's review state\n\n{SEEN}: {found[-1] if found else ours}"
+    merged = _out_env("commit-tree", f"{ours}^{{tree}}", "-p", ours, "-p", theirs, "-m", message, env=_identity_env())
+    _run("update-ref", _state_ref(), merged, ours)
+    return True
 
 
 # -- what's waiting ----------------------------------------------------------------------
