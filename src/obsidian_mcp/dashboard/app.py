@@ -28,19 +28,20 @@ from zoneinfo import ZoneInfo
 
 import httpx2 as httpx
 from fasthtml.common import (
-    A, Article, B, Beforeware, Body, Button, Code, Details, Div, FastHTML, Form, H1, H2, Head, Html, Input,
+    A, Article, B, Beforeware, Body, Button, Code, Details, Dialog, Div, FastHTML, Form, H1, H2, Head, Html, Input,
     Label, Li, Link, NotStr, Option, P, Script, Section, Select, Small, Span, Summary, Table, Tbody, Td, Th, Thead,
     Tr, Ul, to_xml,
 )
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
-from .. import __version__, gitstats, links, workspace
-from ..activity import ActivityLog, ScopedLog
+from .. import __version__, gitstats, links, review, sync, workspace
+from ..activity import ActivityLog, Event, ScopedLog
 from ..config import Settings
 from ..render import render_note
 from ..vault import VaultError, configured_vaults, use_vault
 from . import assets, charts, stats, viewer
+from .changes import STATUS_WORDS, diff_view, mark, who
 from .external import ExternalAuth
 from .ui import (
     BASE, FOCUS_COOKIE, THEME_COOKIE, THEMES, VAULT_WORDS, Fmt, ThemeMiddleware, base, bytes_label, cap, empty, focused,
@@ -633,7 +634,7 @@ def build_app(
     def activity(session, days: int = 7, kind: str = "", tool: str = "", errors: str = "",
                  q: str = "", page_no: int = 1) -> Any:
         days = days if days in (1, 7, 30, 90) else 7
-        kind = kind if kind in ("read", "write", "sync") else ""
+        kind = kind if kind in ("read", "write", "sync", "review") else ""
         since = time.time() - days * 86400
         page_no = max(page_no, 1)
         focus = scope()
@@ -652,7 +653,7 @@ def build_app(
                      ((1, "Last 24 h"), (7, "Last 7 days"), (30, "Last 30 days"), (90, "Last 90 days"))],
                    name="days", aria_label="Period"),
             Select(opt("", "Reads and changes", kind), opt("read", "Reads", kind), opt("write", "Changes", kind),
-                   opt("sync", "Syncs", kind), name="kind", aria_label="Kind"),
+                   opt("sync", "Syncs", kind), opt("review", "Reviews", kind), name="kind", aria_label="Kind"),
             Select(opt("", "All tools", tool), *[opt(t, tool_name(t), tool) for t in tools],
                    name="tool", aria_label="Tool"),
             Input(type="search", name="q", value=q, placeholder="Path contains…", aria_label="Path contains"),
@@ -697,7 +698,23 @@ def build_app(
     def wiki_context(name: str) -> dict[str, Any]:
         return {"vault": name, "changes": _safe(lambda: gitstats.last_changes(name), {}),
                 "reads": stats.read_counts(log, time.time() - 30 * 86400),
-                "github": gitstats.web_url(name) is not None}
+                "github": gitstats.web_url(name) is not None, "review": review_state(name)}
+
+    def history_button(vault: str, path: str) -> Any:
+        """The clock at the right of a file: its history, in a window over the page."""
+        url = history_url(vault, path)
+        return A(icon("history"), href=url, hx_get=url, hx_target="#modal", hx_swap="innerHTML", cls="hist",
+                 title="History", aria_label=f"History of {path.rsplit('/', 1)[-1]}")
+
+    def ghost_item(ctx: dict[str, Any], change: review.Change, show_dir: bool = False) -> Any:
+        """A note an agent deleted, kept in the tree (struck through) until it's accepted."""
+        name = change.path.rsplit("/", 1)[-1]
+        label = [icon("note" if name.lower().endswith(".md") else "file"),
+                 Span(name[:-3] if name.lower().endswith(".md") else name, cls="nm")]
+        if show_dir and "/" in change.path:
+            label.append(Span(change.path.rsplit("/", 1)[0], cls="dir"))
+        link = A(*label, href=review_url(ctx["vault"], change.path), cls="file", title=f"{change.path} (deleted)")
+        return Li(link, Span(mark("deleted"), cls="meta"), history_button(ctx["vault"], change.path), cls="f unrev gone")
 
     def file_item(ctx: dict[str, Any], f: dict[str, Any], show_dir: bool = False) -> Any:
         """A file in the tree. A note opens in the viewer; an image or another file opens
@@ -717,6 +734,9 @@ def build_app(
         gh = A(NotStr(GITHUB_MARK), href=github, cls="gh", target="_blank", rel="noopener", title="Open on GitHub",
                aria_label=f"Open {name} on GitHub") if github else ""
         meta = []
+        pending = ctx["review"]["by_path"].get(f["path"])
+        if pending:
+            meta.append(mark(pending.kind))
         reads = ctx["reads"].get((vault, f["path"]))
         if reads:
             meta.append(Span(plural(reads, "read"), cls="reads", title="Claude's reads, last 30 days"))
@@ -725,12 +745,17 @@ def build_app(
             if change[1]:
                 meta.append(Span("Claude", cls="badge ai", title="Claude made the last change"))
             meta.append(Span(fmt.ago(change[0]).replace(" ago", ""), title=f"Last changed {fmt.when(change[0])}"))
-        return Li(link, Span(*meta, cls="meta"), gh, cls="f")
+        hist = history_button(vault, f["path"]) if ctx["review"]["on"] else ""
+        return Li(link, Span(*meta, cls="meta"), hist, gh, cls="f unrev" if pending else "f")
 
     def dir_items(ctx: dict[str, Any], node: dict[str, Any], lazy: bool, depth: int = 0) -> list[Any]:
         items = []
+        waiting = ctx["review"]["folders"]
         for d in node["dirs"]:
-            summary = Summary(icon("folder"), Span(d["name"], cls="nm"), Span(str(d["count"]), cls="count"))
+            n = waiting.get(d["path"])
+            summary = Summary(icon("folder"), Span(d["name"], cls="nm"),
+                              Span(Span(str(n), cls="unrev-n", title=f"{plural(n, 'change')} to review") if n else "",
+                                   str(d["count"]), cls="count"))
             if lazy and depth >= 0:
                 query = urlencode({"path": d["path"]})
                 items.append(Li(Details(
@@ -741,13 +766,22 @@ def build_app(
             else:
                 items.append(Li(Details(summary, Ul(*dir_items(ctx, d, lazy, depth + 1)))))
         items.extend(file_item(ctx, f) for f in node["files"])
+        here = node["path"]
+        for c in ctx["review"]["changes"]:
+            if c.kind != "deleted":
+                continue
+            parent = c.path.rsplit("/", 1)[0] if "/" in c.path else ""
+            if parent == here:
+                items.append(ghost_item(ctx, c))
+            elif not here and ctx.get("root") is not None and stats.find_dir(ctx["root"], parent) is None:
+                items.append(ghost_item(ctx, c, show_dir=True))  # its whole folder is gone
         if not items:
             items.append(Li("Empty folder", cls="muted small f"))
         return items
 
     def vault_tree(name: str, vault: Any) -> Any:
         root = stats.tree(vault)
-        ctx = wiki_context(name)
+        ctx = {**wiki_context(name), "root": root}
         lazy = root["size"] > LAZY_TREE_ENTRIES
         body = Ul(*dir_items(ctx, root, lazy))
         if len(in_scope()) == 1:
@@ -757,7 +791,7 @@ def build_app(
         )))
 
     @app.get("/wikis")
-    def wikis(session) -> Any:
+    def wikis(session, done: str = "") -> Any:
         vaults = in_scope()
         trees = [vault_tree(name, vault) for name, vault in vaults.items()]
         total = sum(stats.tree(v)["count"] for v in vaults.values())
@@ -767,18 +801,26 @@ def build_app(
             hx_target="#tree", hx_swap="innerHTML", cls="filter",
         )
         on_github = any(gitstats.web_url(name) for name in vaults)
+        states = {name: review_state(name) for name in vaults}
+        reviewing = any(s["on"] for s in states.values())
         legend = P("Click a note to read it" + (", or the GitHub mark beside it to open it on GitHub. " if on_github
                                                 else ". "),
                    Span("Claude", cls="badge ai"), " marks notes Claude changed last; read counts cover the last 30 days.",
+                   *([" ", Span("Changed", cls="mark"), " marks a change of Claude's you haven't reviewed yet; the "
+                      "clock shows a note's history."] if reviewing else []),
                    cls="muted small")
         return shell(
             "Wikis", "Wikis", session,
             NotStr(ICONS),
+            done_strip(done),
+            review_bar(session, states, f"{base()}/wikis"),
             Section(
                 Div(H2("Wikis", Small(plural(total, "file"))), search, cls="bar"),
                 Div(*trees, cls="tree", id="tree") if trees else empty(f"No {one} yet."),
                 legend,
             ),
+            Div(id="modal"),
+            Script(src=asset("dash.js"), defer=True),
         )
 
     @app.get("/wikis/dir/{vault}")
@@ -838,7 +880,7 @@ def build_app(
         )
 
     @app.get("/wikis/note/{vault}")
-    def wiki_note(session, vault: str, path: str = "") -> Any:
+    def wiki_note(session, vault: str, path: str = "", done: str = "") -> Any:
         if vault not in _vaults():
             return gone(session, "Note not found", f"There's no such {one} here.")
         with use_vault(vault):
@@ -869,9 +911,15 @@ def build_app(
                     title="Open on GitHub") if github else ""
         extra = external.note_actions(vault, rel) if external is not None else None
         footer = external.note_footer(vault, rel) if external is not None else None
+        state = review_state(vault)
+        history = A(icon("history"), "History", href=history_url(vault, rel), hx_get=history_url(vault, rel),
+                    hx_target="#modal", hx_swap="innerHTML", cls="btn-hist") if state["on"] else ""
+        pending = state["by_path"].get(rel)
         page = [
             Section(
-                Div(crumbs(vault, rel), Div(extra or "", actions, cls="note-actions"), cls="note-top"),
+                Div(crumbs(vault, rel), Div(extra or "", history, actions, cls="note-actions"), cls="note-top"),
+                done_strip(done),
+                note_banner(session, vault, pending, change) if pending else "",
                 Div(H1(note.title, cls="note-title"), Div(*meta, cls="note-meta") if meta else "", cls="note-head"),
                 NotStr(note.properties) if note.properties else "",
                 P("This note is over 1 MB, so it's shown as plain text.", cls="muted small big-note")
@@ -889,7 +937,8 @@ def build_app(
                         Span(p.rsplit("/", 1)[0], cls="dir") if "/" in p else "") for p in linked]
             page.append(Section(Div(H2("Linked from", Small(plural(len(linked), "note"))), Ul(*items),
                                     cls="linked")))
-        page.append(Script(src=asset("note.js"), defer=True))
+        page += [NotStr(ICONS), Div(id="modal"), Script(src=asset("note.js"), defer=True),
+                 Script(src=asset("dash.js"), defer=True)]
         return wiki_page(note.title, session, *page)
 
     @app.get("/wikis/file/{vault}")
@@ -939,6 +988,455 @@ def build_app(
                 cls="note-head"),
             Div(Ul(*items), cls="linked tagged") if items else P("No notes have this tag.", cls="muted"),
             cls="note-page"))
+
+    # -- review: an agent's changes waiting, Save State, undo, restore, history (review.py) ----------
+
+    def review_url(vault: str | None = None, path: str | None = None) -> str:
+        params = {k: v for k, v in (("vault", vault), ("path", path)) if v}
+        return f"{base()}/wikis/changes" + (f"?{query(**params)}" if params else "")
+
+    def history_url(vault: str, path: str) -> str:
+        return f"{base()}/wikis/history/{quote(vault, safe='')}?{query(path=path)}"
+
+    def version_url(vault: str, path: str, sha: str) -> str:
+        return f"{base()}/wikis/version/{quote(vault, safe='')}?{query(path=path, sha=sha)}"
+
+    def review_state(name: str) -> dict[str, Any]:
+        """One vault's changes waiting for review: the list, by path, and how many under
+        each folder. Off ("on": False) for a vault without git sync."""
+        def load() -> tuple[bool, list[review.Change]]:
+            with use_vault(name):
+                return (True, review.changes()) if review.available() else (False, [])
+
+        on, found = _safe(load, (False, []))
+        folders: dict[str, int] = {}
+        for c in found:
+            parts = c.path.split("/")[:-1]
+            for i in range(1, len(parts) + 1):
+                key = "/".join(parts[:i])
+                folders[key] = folders.get(key, 0) + 1
+        return {"on": on, "changes": found, "by_path": {c.path: c for c in found}, "folders": folders}
+
+    def csrf_value(session) -> str:
+        return (external.csrf() if external is not None else session.get("csrf")) or ""
+
+    async def checked_form(request: Request, session) -> Any:
+        """The posted form, or None when its CSRF token is wrong."""
+        form = await request.form()
+        token = csrf_value(session)
+        if not token or not secrets.compare_digest(str(form.get("csrf", "")), token):
+            return None
+        return form
+
+    def hidden(session, **values: str | None) -> list[Any]:
+        return [Input(type="hidden", name="csrf", value=csrf_value(session)),
+                *[Input(type="hidden", name=k, value=v) for k, v in values.items() if v is not None]]
+
+    def record(session, vault: str, tool: str, path: str | None = None, sha: str | None = None,
+               sync_status: str | None = None) -> None:
+        """Note a review action in the activity log (kind "review"; no timing, no client)."""
+        try:
+            log.record(Event(ts=time.time(), tool=tool, kind="review", ok=True, vault=vault, path=path,
+                             user=current_user(session), commit_sha=sha, sync=sync_status))
+        except Exception:  # noqa: BLE001 - the log never blocks an action
+            pass
+
+    def back(form: Any, default: str, done: str) -> RedirectResponse:
+        target = safe_next(str(form.get("next", "")), default)
+        joiner = "&" if "?" in target else "?"
+        return RedirectResponse(f"{target}{joiner}done={done}", status_code=303)
+
+    def failed(session, text: str, status: int = 409) -> Any:
+        return wiki_page("That didn't work", session, Section(
+            Div(Div(A("Wikis", href=f"{base()}/wikis"), cls="crumbs"), cls="note-top"),
+            Div(H1("That didn't work", cls="note-title"), P(text, cls="muted"), cls="note-head"),
+            cls="note-page"), status=status)
+
+    def done_strip(code: str) -> Any:
+        text = DONE.get(code)
+        if not text:
+            return ""
+        return Div(text, cls="strip warn" if code == "push" else "strip ok", role="status")
+
+    def save_control(session, here: str, vault: str | None = None) -> Any:
+        """Save State: name it (optional) and save. Accepts everything and makes a restore point."""
+        return Details(
+            Summary("Save State", cls="btn", title="Accept every change and keep this moment to come back to"),
+            Form(*hidden(session, next=here, vault=vault),
+                 Input(type="text", name="name", placeholder="Name it (optional)", maxlength="120",
+                       aria_label="Name of the save", autocomplete="off"),
+                 Button("Save", cls="primary"),
+                 P("Accepts every change and keeps this moment, so you can come back to it.", cls="muted small"),
+                 method="post", action=f"{base()}/wikis/save"),
+            cls="save-pop")
+
+    def latest_save(names: list[str]) -> review.Save | None:
+        found: list[review.Save] = []
+        for name in names:
+            def load(name: str = name) -> list[review.Save]:
+                with use_vault(name):
+                    return review.saves()[:1]
+            found += _safe(load, [])
+        return max(found, key=lambda s: s.ts, default=None)
+
+    def review_bar(session, states: dict[str, dict[str, Any]], here: str) -> Any:
+        on = [name for name, s in states.items() if s["on"]]
+        if not on:
+            return ""
+        waiting = sum(len(states[name]["changes"]) for name in on)
+        saves_link = A("Saves", href=f"{base()}/wikis/saves", cls="btn")
+        if waiting:
+            return Div(Span(B(plural(waiting, "change")), " from Claude to review", cls="grow"),
+                       A("Review", href=review_url(), cls="btn primary"), save_control(session, here), saves_link,
+                       cls="review-bar pending")
+        last = latest_save(on)
+        text = "All changes reviewed" + (f" · saved {fmt.ago(last.ts)} ({last.name})" if last else "")
+        return Div(Span(text, cls="grow muted"), save_control(session, here), saves_link, cls="review-bar")
+
+    def accept_form(session, vault: str, change: review.Change, next_url: str, label: str = "Accept") -> Any:
+        return Form(*hidden(session, vault=vault, next=next_url),
+                    *[Input(type="hidden", name="path", value=p) for p in change.paths],
+                    Button(label, cls="primary", title="Mark this change as reviewed"),
+                    method="post", action=f"{base()}/wikis/accept", cls="inline", id="accept-form")
+
+    def undo_form(session, vault: str, change: review.Change, next_url: str) -> Any:
+        tip = {"new": "Delete this new note", "deleted": "Bring the note back",
+               "moved": "Move it back"}.get(change.kind, "Put the note back as it was")
+        return Form(*hidden(session, vault=vault, path=change.path, next=next_url),
+                    Button("Undo", cls="btn", title=f"{tip}, everywhere"),
+                    method="post", action=f"{base()}/wikis/undo", cls="inline", id="undo-form")
+
+    def note_banner(session, vault: str, change: review.Change, last: Any) -> Any:
+        when = f" {fmt.ago(last[0])}" if last else ""
+        here = note_url(vault, change.path)
+        return Div(
+            Span(mark(change.kind), f" Claude changed this note{when}. You haven't reviewed it yet.", cls="grow"),
+            A("See changes", href=review_url(vault, change.path), cls="btn"),
+            accept_form(session, vault, change, here), undo_form(session, vault, change, here),
+            cls="review-bar pending note-review")
+
+    def short_name(path: str) -> tuple[str, str]:
+        name = path.rsplit("/", 1)[-1]
+        return (name[:-3] if name.lower().endswith(".md") else name), (path.rsplit("/", 1)[0] if "/" in path else "")
+
+    def change_pane(session, vault: str, change: review.Change) -> Any:
+        with use_vault(vault):
+            diff = review.diff_of(change)
+        last = _safe(lambda: gitstats.last_changes(vault), {}).get(change.path)
+        title = A(change.path, href=note_url(vault, change.path)) \
+            if change.kind != "deleted" and change.path.lower().endswith(".md") else Span(change.path)
+        here = review_url()
+        return Div(
+            Div(
+                Div(Div(title, cls="pane-path"),
+                    Div(mark(change.kind), f" by Claude {fmt.ago(last[0])}" if last else " by Claude",
+                        f" · moved from {change.old_path}" if change.old_path else "", cls="muted small")),
+                Div(accept_form(session, vault, change, here), undo_form(session, vault, change, here),
+                    history_button(vault, change.path), cls="pane-actions"),
+                cls="pane-head"),
+            diff_view(diff.before, diff.after, diff.binary),
+            cls="pane")
+
+    @app.get("/wikis/changes")
+    def changes_page(session, vault: str = "", path: str = "", done: str = "") -> Any:
+        vaults = in_scope()
+        states = {name: review_state(name) for name in vaults}
+        items = [(name, c) for name, s in states.items() for c in s["changes"]]
+        picked = next(((n, c) for n, c in items if n == vault and c.path == path), items[0] if items else None)
+        here = review_url()
+        head = Div(H2("Changes to review", Small(plural(len(items), "note"))),
+                   Div(save_control(session, here), A("Saves", href=f"{base()}/wikis/saves", cls="btn"),
+                       cls="pane-actions"), cls="bar")
+        if not any(s["on"] for s in states.values()):
+            body = empty(f"Review needs git sync, and this {one} has no git remote.")
+        elif not items:
+            body = empty("Nothing to review. When Claude changes your notes, the changes show up here until you "
+                         "accept them. Your own edits never need reviewing.")
+        else:
+            entries = []
+            multi = len(vaults) > 1
+            for name, c in items:
+                nm, folder = short_name(c.path)
+                on = picked is not None and picked == (name, c)
+                entries.append(Li(A(mark(c.kind), Span(nm, cls="nm"),
+                                    Span(f"{name} · {folder}" if multi and folder else (name if multi else folder),
+                                         cls="dir"),
+                                    href=review_url(name, c.path), cls="change on" if on else "change",
+                                    aria_current="true" if on else None)))
+            body = Div(Div(Ul(*entries, cls="changes"), P("Keys: j and k move, a accepts, u undoes.",
+                                                              cls="muted small keys"), cls="list"),
+                       change_pane(session, *picked) if picked else "", cls="review-grid review")
+        return shell("Review", "Wikis", session, NotStr(ICONS), done_strip(done), Section(head, body),
+                     Div(id="modal"), Script(src=asset("dash.js"), defer=True))
+
+    def pick_vault(name: str) -> str | None:
+        return name if name in in_scope() else None
+
+    @app.post("/wikis/accept")
+    async def accept_post(request: Request, session) -> Any:
+        form = await checked_form(request, session)
+        if form is None:
+            return Response("Invalid request", status_code=403)
+        vault = pick_vault(str(form.get("vault", "")))
+        if vault is None:
+            return failed(session, f"There's no such {one} here.", 404)
+        wanted = {str(p) for p in form.getlist("path")}
+        try:
+            with use_vault(vault):
+                known = {p for c in review.changes() for p in c.paths}
+                paths = [p for p in wanted if p in known]
+                error = review.accept(paths) if paths else None
+        except VaultError as exc:
+            return failed(session, str(exc))
+        for p in paths:
+            record(session, vault, "accept_change", p)
+        return back(form, review_url(), "push" if error else "accepted")
+
+    @app.post("/wikis/undo")
+    async def undo_post(request: Request, session) -> Any:
+        form = await checked_form(request, session)
+        if form is None:
+            return Response("Invalid request", status_code=403)
+        vault = pick_vault(str(form.get("vault", "")))
+        path = str(form.get("path", ""))
+        if vault is None:
+            return failed(session, f"There's no such {one} here.", 404)
+        try:
+            with use_vault(vault):
+                change = next((c for c in review.changes() if c.path == path), None)
+                if change is None:
+                    return back(form, review_url(), "gone")
+                status = review.undo(change)
+                sha = sync.head()
+        except VaultError as exc:
+            return failed(session, f"The undo didn't go through: {exc}")
+        record(session, vault, "undo_change", change.old_path or change.path, sha, status)
+        target = str(form.get("next", ""))
+        if change.kind == "new" and target.startswith(f"{base()}/wikis/note/"):
+            form = {"next": review_url()}  # the note is gone: back to the list
+        return back(form, review_url(), "undone")
+
+    @app.post("/wikis/save")
+    async def save_post(request: Request, session) -> Any:
+        form = await checked_form(request, session)
+        if form is None:
+            return Response("Invalid request", status_code=403)
+        only = str(form.get("vault", ""))
+        names = [only] if only in in_scope() else list(in_scope())
+        name = " ".join(str(form.get("name", "")).split()) or f"Saved {fmt.when(time.time())}"
+        pushed = True
+        try:
+            for vault in names:
+                with use_vault(vault):
+                    if not review.available():
+                        continue
+                    save, error = review.save_state(name)
+                pushed = pushed and error is None
+                record(session, vault, "save_state", None, save.commit)
+        except VaultError as exc:
+            return failed(session, str(exc))
+        return back(form, f"{base()}/wikis", "saved" if pushed else "push")
+
+    @app.get("/wikis/saves")
+    def saves_page(session, done: str = "") -> Any:
+        sections = []
+        vaults = in_scope()
+        for name in vaults:
+            def load(name: str = name) -> tuple[bool, list[review.Save]]:
+                with use_vault(name):
+                    return (True, review.saves()) if review.available() else (False, [])
+
+            on, found = _safe(load, (False, []))
+            if not on:
+                continue
+            rows = []
+            for s in found:
+                def since(s: review.Save = s, name: str = name) -> int:
+                    with use_vault(name):
+                        return review.changed_since(s)
+
+                n = _safe(since, 0)
+                rows.append(Tr(Td(s.name), Td(Span(fmt.short(s.ts), title=fmt.when(s.ts)), cls="when"),
+                               Td(plural(n, "note") if n else "none", cls="num"),
+                               Td(A("Restore…", href=f"{base()}/wikis/saves/{quote(name, safe='')}/restore?"
+                                                      f"{query(tag=s.tag)}"), cls="num")))
+            table = Div(Table(Thead(Tr(Th("Save"), Th("When"), Th("Changed since", cls="num"), Th(""))),
+                              Tbody(*rows)), cls="scroll") if rows else \
+                empty("No saves yet. Save State makes one: every change accepted, and a moment you can come back to.")
+            title = H2("Saves", Small(name)) if len(vaults) > 1 else H2("Saves")
+            sections.append(Section(Div(title, save_control(session, f"{base()}/wikis/saves", name), cls="bar"), table))
+        if not sections:
+            sections.append(Section(H2("Saves"), empty(f"Saves need git sync, and this {one} has no git remote.")))
+        return shell("Saves", "Wikis", session, done_strip(done), *sections)
+
+    def find_save(vault: str, tag: str) -> review.Save | None:
+        def load() -> review.Save | None:
+            with use_vault(vault):
+                return review.find_save(tag)
+
+        return _safe(load, None) if vault in in_scope() else None
+
+    @app.get("/wikis/saves/{vault}/restore")
+    def restore_confirm(session, vault: str, tag: str = "") -> Any:
+        save = find_save(vault, tag)
+        if save is None:
+            return gone(session, "Save not found", "It may have been removed.")
+        return wiki_page(f"Restore {save.name}", session, Section(
+            Div(Div(A("Saves", href=f"{base()}/wikis/saves"), cls="crumbs"), cls="note-top"),
+            Div(H1(f"Restore “{save.name}”?", cls="note-title"), cls="note-head"),
+            P(f"Every note in {vault} goes back to how it was on {fmt.when(save.ts)}. This adds one new change, "
+              "which your devices pull like any other."),
+            P("Nothing is lost: how things are right now is kept as a save first, so you can come back to it.",
+              cls="muted"),
+            Form(*hidden(session, tag=save.tag), Button("Restore", cls="primary"),
+                 A("Cancel", href=f"{base()}/wikis/saves", cls="btn"),
+                 method="post", action=f"{base()}/wikis/saves/{quote(vault, safe='')}/restore", cls="confirm"),
+            cls="note-page"))
+
+    @app.post("/wikis/saves/{vault}/restore")
+    async def restore_post(request: Request, session, vault: str) -> Any:
+        form = await checked_form(request, session)
+        if form is None:
+            return Response("Invalid request", status_code=403)
+        save = find_save(vault, str(form.get("tag", "")))
+        if save is None:
+            return failed(session, "That save can't be found.", 404)
+        try:
+            with use_vault(vault):
+                status, _ = review.restore_save(save)
+                sha = sync.head()
+        except VaultError as exc:
+            return failed(session, f"The restore didn't go through: {exc}")
+        record(session, vault, "restore_save", None, sha, status)
+        return RedirectResponse(f"{base()}/wikis/saves?done=restored", status_code=303)
+
+    def history_items(session, vault: str, path: str, versions: list[review.Version], saves: list[review.Save],
+                      skip: int, more: bool) -> list[Any]:
+        items: list[Any] = []
+        pending_saves = sorted(saves, key=lambda s: -s.ts)
+        for n, v in enumerate(versions):
+            while pending_saves and pending_saves[0].ts >= v.ts:
+                s = pending_saves.pop(0)
+                items.append(Li(Span("Saved", cls="save-word"), f" · {s.name} · ", Span(fmt.short(s.ts), cls="when"),
+                                cls="h-save"))
+            label, tip = who(v)
+            status = f"Moved from {v.old_path}" if v.status == "R" else STATUS_WORDS.get(v.status, "Changed")
+            counts = Span(Span(f"+{v.added}", cls="add"), " ", Span(f"−{v.removed}", cls="del"), cls="counts") \
+                if v.added is not None and (v.added or v.removed) else ""
+            target = f"d-{v.sha[:12]}"
+            actions: list[Any] = [Button("Show changes", cls="link", hx_get=f"{base()}/wikis/history/"
+                                         f"{quote(vault, safe='')}/diff?{query(path=v.path, sha=v.sha)}",
+                                         hx_target=f"#{target}", hx_swap="innerHTML")]
+            if v.new_blob:
+                actions.append(A("View this version", href=version_url(vault, v.path, v.sha)))
+                if n or skip:  # the newest is the note as it is
+                    actions.append(Form(*hidden(session, path=path, sha=v.sha, source=v.path,
+                                                next=note_url(vault, path)),
+                                        Button("Restore this version", cls="link"), method="post",
+                                        action=f"{base()}/wikis/restore-version/{quote(vault, safe='')}",
+                                        cls="inline"))
+            items.append(Li(
+                Div(Span(label, cls="who ai" if v.agent else "who", title=tip),
+                    Span(fmt.short(v.ts), title=fmt.when(v.ts), cls="when"), Span(status), counts,
+                    Span("Not reviewed", cls="mark") if not v.reviewed else "", cls="h-head"),
+                Div(*actions, cls="h-actions"), Div(id=target, cls="h-diff"), cls="h-item"))
+        if more:
+            url = f"{history_url(vault, path)}&{query(skip=str(skip + len(versions)))}"
+            items.append(Li(Button("Older changes", cls="link", hx_get=url, hx_target="closest li",
+                                   hx_swap="outerHTML"), cls="h-more"))
+        return items
+
+    @app.get("/wikis/history/{vault}")
+    def history_window(req: Request, session, vault: str, path: str = "", skip: int = 0) -> Any:
+        if vault not in in_scope() or not path:
+            return gone(session, "Note not found", "There's no such note here.")
+        skip = max(skip, 0)
+
+        def load() -> tuple[list[review.Version], bool, list[review.Save]]:
+            with use_vault(vault):
+                versions, more = review.history(path, skip)
+                return versions, more, review.saves()
+
+        versions, more, saves = _safe(load, ([], False, []))
+        items = history_items(session, vault, path, versions, saves, skip, more)
+        if skip:
+            return tuple(items)
+        listing = Ul(*items, cls="history") if items else empty("No history yet: this note hasn't been committed.")
+        if req.headers.get("hx-request"):
+            return Dialog(
+                Div(Div(H2("History"), Div(path, cls="path")),
+                    Form(Button("Close", cls="btn", autofocus=True), method="dialog"), cls="modal-head"),
+                Div(listing, cls="modal-body"),
+                cls="modal", aria_label=f"History of {path}")
+        return wiki_page(f"History · {path}", session, Section(
+            Div(crumbs(vault, path), cls="note-top"),
+            Div(H1("History", cls="note-title"), Div(Span(path), cls="note-meta"), cls="note-head"),
+            listing, cls="note-page"))
+
+    @app.get("/wikis/history/{vault}/diff")
+    def history_diff(session, vault: str, path: str = "", sha: str = "") -> Any:
+        if vault not in in_scope():
+            return Response(status_code=404)
+
+        def load() -> review.Diff | None:
+            with use_vault(vault):
+                return review.version_diff(sha, path)
+
+        diff = _safe(load, None)
+        if diff is None:
+            return P("This change can't be shown.", cls="muted small")
+        return diff_view(diff.before, diff.after, diff.binary)
+
+    @app.get("/wikis/version/{vault}")
+    def version_page(session, vault: str, path: str = "", sha: str = "") -> Any:
+        if vault not in in_scope():
+            return gone(session, "Note not found", f"There's no such {one} here.")
+
+        def load() -> tuple[str | None, Any]:
+            with use_vault(vault):
+                return review.text_at(sha, path), review.version_of(sha)
+
+        text, info = _safe(load, (None, None))
+        if text is None or info is None:
+            return gone(session, "Version not found", "That version of the note can't be found.")
+        with use_vault(vault):
+            index = links.VaultIndex()
+            ctx = vault_context(vault, index)
+            note = render_note(text, path, ctx, strict_breaks=viewer.strict_line_breaks())
+        ts, author, agent = info
+        banner = Div(
+            Span(f"This is how the note was on {fmt.when(ts)}, after a change by {'Claude' if agent else 'you'}.",
+                 cls="grow"),
+            Form(*hidden(session, path=path, sha=sha, source=path, next=note_url(vault, path)),
+                 Button("Restore this version", cls="primary"), method="post",
+                 action=f"{base()}/wikis/restore-version/{quote(vault, safe='')}", cls="inline"),
+            A("Back to the note", href=note_url(vault, path), cls="btn"),
+            cls="review-bar note-review")
+        return wiki_page(f"{note.title} (earlier version)", session, Section(
+            Div(crumbs(vault, path), cls="note-top"), banner,
+            Div(H1(note.title, cls="note-title"), cls="note-head"),
+            NotStr(note.properties) if note.properties else "",
+            Article(NotStr(note.html), cls="note", data_note="1", data_assets=f"{base()}/static/{assets.digest()}/",
+                    data_open=f"{base()}/wikis/open/{quote(vault, safe='')}?{query(src=path)}&name="),
+            cls="note-page"), Script(src=asset("note.js"), defer=True))
+
+    @app.post("/wikis/restore-version/{vault}")
+    async def restore_version_post(request: Request, session, vault: str) -> Any:
+        form = await checked_form(request, session)
+        if form is None:
+            return Response("Invalid request", status_code=403)
+        if vault not in in_scope():
+            return failed(session, f"There's no such {one} here.", 404)
+        path, sha = str(form.get("path", "")), str(form.get("sha", ""))
+        source = str(form.get("source", "")) or path
+        try:
+            with use_vault(vault):
+                status = review.restore_version(path, sha, source)
+                head = sync.head()
+        except VaultError as exc:
+            return failed(session, f"The restore didn't go through: {exc}")
+        record(session, vault, "restore_version", path, head, status)
+        return back(form, note_url(vault, path), "version")
 
     @app.get("/static/{digest}/{name:path}")
     def static_file(digest: str, name: str) -> Any:
@@ -1039,6 +1537,17 @@ def build_app(
 
 LAZY_TREE_ENTRIES = 1500  # above this, folders load their contents when opened
 
+# What a review action's redirect says (?done=...).
+DONE = {
+    "accepted": "Accepted.",
+    "saved": "Saved. Every change so far is accepted, and you can come back to this moment from Saves.",
+    "undone": "Undone. Your devices get it on their next sync.",
+    "restored": "Restored. How things were just before is kept as a save, so you can go back.",
+    "version": "That version is back, as a new change.",
+    "gone": "That change isn't waiting any more.",
+    "push": "Done, but it couldn't be sent to the remote yet. It goes with the next change.",
+}
+
 _ICON_PATHS = {
     "folder": '<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2h9A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/>',
     "vault": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16"/>',
@@ -1046,6 +1555,7 @@ _ICON_PATHS = {
     "pdf": '<path d="M14 3H7a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7z"/><path d="M14 3v4h4M9 15h6"/>',
     "image": '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m21 16-5-5-8 9"/>',
     "file": '<path d="M14 3H7a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7z"/><path d="M14 3v4h4"/>',
+    "history": '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 4v4.5H8M12 7.5V12l3 2"/>',
 }
 # GitHub's mark (Octicons, MIT), in the current text colour.
 GITHUB_MARK = (

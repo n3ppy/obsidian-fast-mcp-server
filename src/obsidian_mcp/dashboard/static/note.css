@@ -25,9 +25,10 @@
 .crumbs a { color:var(--muted); } .crumbs a:hover { color:var(--fg); }
 .crumbs .sep { color:var(--faint); }
 .note-actions { display:flex; gap:8px; flex:none; }
-.btn-gh { display:inline-flex; align-items:center; gap:7px; padding:6px 11px; border:1px solid var(--line);
+.btn-gh, .btn-hist { display:inline-flex; align-items:center; gap:7px; padding:6px 11px; border:1px solid var(--line);
   border-radius:10px; background:var(--card); color:var(--fg); font-size:13px; font-weight:500; }
-.btn-gh:hover { background:var(--soft); text-decoration:none; }
+.btn-gh:hover, .btn-hist:hover { background:var(--soft); text-decoration:none; }
+.btn-hist .ic { width:15px; height:15px; color:currentColor; }
 .btn-gh svg { width:15px; height:15px; fill:currentColor; }
 .note-head { max-width:var(--measure); margin:0 auto; }
 .note-title { margin:6px 0 4px; font-size:30px; font-weight:650; letter-spacing:-.025em; line-height:1.2;

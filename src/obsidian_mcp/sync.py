@@ -346,7 +346,11 @@ def auto_commit(action: str, path: str) -> str:
     """Convenience wrapper used by the server after successful writes."""
     if not is_enabled() or not auto_push_enabled():
         return "auto-push off"
-    return commit_and_push(f"obsidian-mcp: {action} {path}")
+    from . import review  # review builds on this module
+
+    with vault_lock():
+        review.start()  # an agent's change is never taken as already reviewed
+        return commit_and_push(f"obsidian-mcp: {action} {path}")
 
 
 def bootstrap_all() -> list[str]:
@@ -364,6 +368,9 @@ def bootstrap_all() -> list[str]:
             with use_vault(name):
                 lines.append(f"{name}: {ensure_clone()}")
                 lines.append(f"{name}: pull: {pull()}")
+                from . import review
+
+                review.start()
         except VaultError as exc:
             lines.append(f"{name}: sync bootstrap failed: {exc}")
     return lines

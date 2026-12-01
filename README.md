@@ -186,6 +186,31 @@ e.g. `Australia/Perth`, so days and times are yours).
   each file (on hover) opens it there.
 - **Health:** sync per vault, recent sync errors, connected clients, tool speed, server info.
 
+### Reviewing Claude's changes
+
+Claude's changes land straight away (committed, pushed, on your devices at their next
+sync), and the dashboard keeps track of which ones you've looked at. On Wikis, a note
+Claude changed is tinted, with a violet **New**, **Changed**, **Moved** or **Deleted**, until
+you accept it; a folder shows how many it holds, and a deleted note stays in the tree,
+struck through. Your own edits (from Obsidian on any device) never need accepting.
+
+- **Review** (`/dash/wikis/changes`): the notes waiting, and a line diff of each since you
+  last accepted it, with **Accept** and **Undo** (keys: `j`/`k`, `a`, `u`). Undo puts the
+  note back as a new commit, so every device gets it.
+- **Save State** accepts everything and keeps the moment, named if you like. **Saves**
+  lists them; **Restore** puts every note back as it was, as one new commit, after saving
+  how things are first, so a restore can be undone too.
+- **History**: the clock beside a file (or the History button on a note) opens every
+  change to it, following moves: who made it (Claude or you), when, the diff, the note
+  as it was, and **Restore this version**.
+
+It's all git. A branch, `kintex/state`, holds the version of each note you've accepted;
+saves are tags (`kintex/save/<time>`). Both are pushed with the notes and only ever move
+forward (no force-push, no deleted branches), and the vault's own branch is never
+rewritten. Commits made by the server's tools (`obsidian-mcp: ...`) are Claude's; any other
+commit is yours. Review needs Git sync. `OBSIDIAN_REVIEW_PREFIX` changes the `kintex`
+namespace.
+
 With several vaults (`OBSIDIAN_EXTRA_VAULTS`), a switcher next to the title picks one,
 and every tab then counts that vault alone; "All vaults" (the default) counts them
 together and says which vault each row is from, and Insights adds their sizes up, with a
@@ -311,6 +336,7 @@ locally, e.g. from a cloud sandbox.
 | `OBSIDIAN_MCP_TIMEZONE` | `UTC` | Dashboard: time zone for days and times |
 | `OBSIDIAN_MCP_ACTIVITY_DAYS` | `90` | Days of activity log kept; `0` = forever, `-1` = no log |
 | `OBSIDIAN_MCP_DASHBOARD_SECRET` | *(random, kept in the state dir)* | Dashboard: key signing the session cookie (32+ characters) |
+| `OBSIDIAN_REVIEW_PREFIX` | `kintex` | Review: namespace of the review branch (`<prefix>/state`) and save tags (`<prefix>/save/...`) |
 
 ## Several vaults
 
@@ -403,6 +429,8 @@ OAuth flow claude.ai uses, against a local Git remote standing in for GitHub.
 `tests/test_tools_unchanged.py` fails if a tool's definition changes by accident, and
 `tests/test_dashboard.py` covers the activity log, dashboard sign-in and pages.
 `tests/test_workspaces.py` covers embedding: users can't see each other's vaults.
+`tests/test_review.py` and `tests/test_dashboard_review.py` cover review, Save State, undo,
+restore and history against a remote that refuses force-pushes, as hosted git does.
 `tests/test_render.py` covers the note renderer: every feature, the limits and the attack
 lines in `tests/render/fixture.md`, compared with `tests/render/fixture.html` (rebuild it
 after a deliberate change with `RENDER_GOLDEN=1 pytest tests/test_render.py`, and read the
@@ -424,6 +452,7 @@ src/obsidian_mcp/
   config.py      environment settings
   activity.py    activity log: one row per tool call (SQLite)
   gitstats.py    read-only views of the vault's git history
+  review.py      which changes you've reviewed (kintex/state), Save State, undo, restore, history
   workspace.py   embedding: one workspace (vaults, log, time zone) per caller
   dashboard/     the /dash web app (FastHTML): sign-in, pages, stats, SVG charts, the note
                  viewer (viewer.py) and its static files (static/: note.js, note.css, KaTeX, Pele)
@@ -452,6 +481,8 @@ Forked from [Axel687/mcp_obsiCC_IOS](https://github.com/Axel687/mcp_obsiCC_IOS) 
 - Can be embedded by an app serving many users (workspaces, per-vault git credentials
   and locks), and handles a first push to an empty repository.
 - The dashboard has a vault switcher: with several vaults, each tab can show one of them.
+- Review of Claude's changes in the dashboard: accept, undo, Save State, restore and each
+  note's history, kept in git.
 
 ## License
 

@@ -22,7 +22,7 @@ from typing import Any
 
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 
-from . import activity, gitstats, links, sync
+from . import activity, gitstats, links, review, sync
 from .activity import ActivityLog
 from .vault import Vault, use_vaults
 
@@ -94,6 +94,7 @@ def forget(vault: Vault) -> None:
     history and dashboard counts. Call it when a vault is removed."""
     sync.forget(vault)
     gitstats.forget(vault.key)
+    review.forget(vault.key)
     links.forget(vault.path)
     try:
         from .dashboard import stats
