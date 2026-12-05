@@ -41,8 +41,9 @@ TOOL_LABELS = {
     "append_note": "Appended", "insert_under_heading": "Inserted under heading",
     "delete_note": "Deleted note", "sync_vault": "Synced",
     # the owner's own review actions, from the dashboard
-    "accept_change": "Accepted a change", "undo_change": "Undid a change", "save_state": "Saved state",
-    "restore_save": "Restored a save", "restore_version": "Restored a version",
+    "accept_change": "Kept a change", "undo_change": "Undid a change", "undo_part": "Undid part of a change",
+    "redo_change": "Redid a change", "save_state": "Saved state", "restore_save": "Restored a save",
+    "restore_version": "Restored a version",
 }
 
 # Colour tokens. Chart series (s0, s1, s2) are validated for colour-blind separation and
@@ -52,7 +53,9 @@ _LIGHT = (
     "--fg:#0e0e10; --fg-soft:#2a2a30; --muted:#6b6b76; --faint:#a3a3ab; "
     "--accent:#5b3df5; --accent-ink:#ffffff; --accent-soft:#eeebff; "
     "--ok:#127a5a; --ok-bg:#dcf4ea; --warn:#8a5d00; --warn-bg:#fff1d1; --err:#b3263b; --err-bg:#fde5e9; "
-    "--s0:#5b3df5; --s1:#eb6834; --s2:#1baf7a;"
+    "--s0:#5b3df5; --s1:#eb6834; --s2:#1baf7a; "
+    "--k-new:#1aa476; --k-new-ink:#127a5a; --k-new-bg:#e2f6ed; --k-edit:#e09b00; --k-edit-ink:#8a5d00; "
+    "--k-edit-bg:#fff3d6; --k-del:#d8394f; --k-del-ink:#b3263b; --k-del-bg:#fde6ea;"
 )
 _DARK = (
     "color-scheme:dark; "
@@ -60,7 +63,9 @@ _DARK = (
     "--fg:#f3f3ee; --fg-soft:#d6d6cf; --muted:#a1a1ab; --faint:#6f6f7a; "
     "--accent:#9d89ff; --accent-ink:#0e0e10; --accent-soft:#25213f; "
     "--ok:#5fd9ae; --ok-bg:#133226; --warn:#f6c766; --warn-bg:#382d10; --err:#ff8d9c; --err-bg:#3c1a21; "
-    "--s0:#8b74f8; --s1:#d95926; --s2:#199e70;"
+    "--s0:#8b74f8; --s1:#d95926; --s2:#199e70; "
+    "--k-new:#4cc99c; --k-new-ink:#5fd9ae; --k-new-bg:#133226; --k-edit:#e8b44a; --k-edit-ink:#f6c766; "
+    "--k-edit-bg:#382d10; --k-del:#f0707f; --k-del-ink:#ff8d9c; --k-del-bg:#3c1a21;"
 )
 _PICKED_DARK = ':root[data-theme="dark"]'  # light is the default; dark only when the viewer picks it
 
@@ -297,43 +302,28 @@ form.inline button { font-size:13px; padding:6px 12px; }
 .review-bar .grow { flex:1 1 220px; min-width:0; }
 .review-bar b { color:var(--accent); }
 .note-review { margin:12px 0 4px; }
-.mark { display:inline-flex; align-items:center; gap:5px; color:var(--accent); font-size:11px; font-weight:600;
-  letter-spacing:.06em; text-transform:uppercase; white-space:nowrap; }
-.mark::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--accent); flex:none; }
-li.f.unrev { background:var(--accent-soft); }
-li.f.unrev:hover { background:color-mix(in srgb, var(--accent) 16%, var(--card)); }
-li.f.gone .nm { text-decoration:line-through; color:var(--muted); }
-.count .unrev-n { margin-right:8px; color:var(--accent); font-weight:600; }
+/* the colours of a change (changes.tint): new green, deleted red, edited (or moved) yellow */
+.k-new { --k:var(--k-new); --k-ink:var(--k-new-ink); --k-bg:var(--k-new-bg); }
+.k-changed { --k:var(--k-edit); --k-ink:var(--k-edit-ink); --k-bg:var(--k-edit-bg); }
+.k-deleted { --k:var(--k-del); --k-ink:var(--k-del-ink); --k-bg:var(--k-del-bg); }
+.dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--k, var(--accent)); flex:none; }
+/* a changed file's row is tinted, and so is every folder above it (changes.folder_tints) */
+li.f[class*="k-"], .tree summary[class*="k-"] { background:var(--k-bg); }
+li.f[class*="k-"]:hover, .tree summary[class*="k-"]:hover { background:color-mix(in srgb, var(--k) 22%, var(--k-bg)); }
+li.f[class*="k-"] .nm, .tree summary[class*="k-"] > .nm { color:var(--k-ink); font-weight:600; }
+li.f.gone .nm { text-decoration:line-through; }
 li.f .hist { display:inline-flex; flex:none; padding:4px; margin:-3px 0; border-radius:7px; color:var(--muted);
   visibility:hidden; }
 li.f .hist .ic { width:15px; height:15px; color:currentColor; }
 li.f:hover .hist, li.f:focus-within .hist, li.f.unrev .hist { visibility:visible; }
 li.f .hist:hover { color:var(--fg); background:var(--line); }
 @media (hover:none) { li.f .hist { visibility:visible; } }
-.save-pop { position:relative; }
-.save-pop > summary { list-style:none; }
-.save-pop > summary::-webkit-details-marker { display:none; }
-.save-pop form { position:absolute; right:0; top:calc(100% + 6px); z-index:10; display:flex; flex-wrap:wrap; gap:8px;
-  width:min(320px, 86vw); padding:12px; background:var(--card); border:1px solid var(--line); border-radius:12px;
-  box-shadow:0 20px 60px -30px rgba(14,14,16,.35); }
-.save-pop input { flex:1; min-width:0; }
-.save-pop p { margin:0; flex-basis:100%; }
-.pane-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.pane-actions .hist { display:inline-flex; padding:6px; border-radius:10px; border:1px solid var(--line); color:var(--muted); }
-.pane-actions .hist .ic { width:16px; height:16px; color:currentColor; }
-.review-grid { display:grid; grid-template-columns:minmax(200px, 280px) minmax(0, 1fr); gap:16px; align-items:start; }
-@media (max-width:760px) { .review-grid { grid-template-columns:minmax(0, 1fr); } .keys { display:none; } }
-ul.changes { list-style:none; margin:0; padding:0; font-size:14px; }
-a.change { display:flex; flex-wrap:wrap; align-items:center; gap:2px 8px; padding:7px 10px; border-radius:8px; color:var(--fg); }
-a.change:hover { background:var(--soft); text-decoration:none; }
-a.change.on { background:var(--accent-soft); }
-a.change .nm { flex:1; min-width:0; }
-a.change .dir { flex-basis:100%; padding-left:12px; color:var(--muted); font-size:12px; overflow:hidden;
-  text-overflow:ellipsis; white-space:nowrap; }
-.pane { min-width:0; }
-.pane-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:10px 16px;
-  margin-bottom:12px; }
-.pane-path { font-family:var(--mono); font-size:13px; overflow-wrap:anywhere; }
+.tree.since li.f { padding-left:6px; }
+.tree.since li.f form { margin-left:8px; }
+form.save-named { display:flex; flex-wrap:wrap; gap:8px; }
+form.save-named input { min-width:0; width:200px; }
+.strip form.inline { margin-left:12px; }
+.strip button.link { color:inherit; font-weight:600; text-decoration:underline; font-size:inherit; }
 .diff-wrap { overflow-x:auto; border:1px solid var(--line); border-radius:10px; }
 table.diff { font-family:var(--mono); font-size:12.5px; line-height:1.55; border-collapse:collapse; }
 table.diff td { padding:0 8px; border:0; vertical-align:top; }

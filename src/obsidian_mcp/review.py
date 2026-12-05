@@ -5,16 +5,18 @@ every device. This module keeps a second branch, ``kintex/state``, holding the v
 each note the owner has *accepted*. A note whose version on the vault's branch differs
 from its accepted version is a change to review.
 
-- Commits made by this server's tools (subject ``obsidian-mcp: ...``) are an agent's.
-  Every other commit (Obsidian Git on a device, a commit by hand, the dashboard's own
-  undo and restore) is the owner's, and is accepted automatically, unless the note
-  already has an agent's change waiting.
+- Commits made by this server's tools (subject ``obsidian-mcp: ...``) are an agent's, and
+  so is the dashboard's Redo of an undo. Every other commit (Obsidian Git on a device, a
+  commit by hand, a restore) is the owner's, and is accepted automatically. An owner's
+  edit made on top of an agent's waiting change accepts it too: they had it in front of
+  them. The dashboard's own Undo is neither: what it leaves is still waiting.
 - **Accept** adds a commit to ``kintex/state`` with the note's current version. The vault's
   branch is never touched, so devices see nothing.
 - **Save State** accepts everything at once (a merge of the vault's branch into
   ``kintex/state``) and tags it ``kintex/save/<time>``: a point to go back to.
-- **Undo** and **Restore** add a new commit to the vault's branch. History is never
-  rewritten, so devices pull them like any other change.
+- **Undo** (of a whole note, part of one, or several), **Redo** and **Restore** add a new
+  commit to the vault's branch. History is never rewritten, so devices pull them like any
+  other change.
 
 Each commit this module writes on ``kintex/state`` records how far it had looked
 (``Kintex-Seen: <sha>``), so only newer commits are read the next time. Everything lives in
@@ -35,7 +37,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from . import sync
+from . import sync, textdiff
 from .gitstats import CLAUDE_PREFIX
 from .vault import VaultError, get_vault, resolve_inside_vault, vault_root
 
@@ -208,6 +210,27 @@ def is_agent(subject: str) -> bool:
     return subject.startswith(CLAUDE_PREFIX)
 
 
+def _action(body: str) -> str | None:
+    found = _ACTION_RE.findall(body)
+    return found[-1] if found else None
+
+
+def _author_kind(entry: _LogEntry) -> str:
+    """"agent" (a tool's commit, or a Redo), "undo" (the dashboard's Undo) or "owner"."""
+    if is_agent(entry.subject):  # first: a tool's commit is an agent's whatever its message says
+        return "agent"
+    action = _action(entry.body)
+    if action == "redo":
+        return "agent"
+    return "undo" if action == "undo" else "owner"
+
+
+def _summary(body: str) -> str:
+    """The one line an agent gave for its change (the commit's body, trailers left out)."""
+    text = " ".join(line for line in body.splitlines() if not line.startswith("Kintex-"))
+    return " ".join(text.split())[:200]
+
+
 # -- the review branch -------------------------------------------------------------------
 
 
@@ -222,6 +245,7 @@ def forget(key: str) -> None:
     with _lock:
         _settled.pop(key, None)
         _changes_cache.pop(key, None)
+        _about_cache.pop(key, None)
 
 
 def available() -> bool:
@@ -280,7 +304,9 @@ def _catch_up(state: str, head: str) -> dict[str, Entry | None]:
     Commits are read oldest first. A note an agent changed is *pending* until it's
     accepted, or until a later commit puts it back to its accepted version. The owner's
     change to a note that isn't pending is accepted (that version, so a later agent change
-    shows on its own).
+    shows on its own). So is the owner's edit of a pending note made on top of the agent's
+    version (the commit's parent had it): editing it means they've seen it. An edit made
+    alongside (on a device that hadn't pulled the change yet) leaves it pending.
     """
     seen = _seen(state, head)
     if seen == head:
@@ -288,21 +314,25 @@ def _catch_up(state: str, head: str) -> dict[str, Entry | None]:
     pending = _changed_paths(state, seen)
     accepts: dict[str, Entry | None] = {}
     out = _run("log", "-z", "--reverse", "--no-merges", "--no-renames", "--raw", "--no-abbrev",
-               "--format=%x1e%H%x1f%ct%x1f%an%x1f%s", f"{seen}..{head}").stdout.decode("utf-8", "surrogateescape")
-    commits = _parse_log(out, 4)
+               "--format=%x1e%H%x1f%ct%x1f%an%x1f%s%x1f%b", f"{seen}..{head}").stdout.decode(
+        "utf-8", "surrogateescape")
+    commits = _parse_log(out, 5)
     accepted = _tree(state, {raw.path for commit in commits for raw in commit.files})
+    latest = {p: e[1] for p, e in _tree(seen, pending).items()}  # each pending note's blob, as read so far
     for commit in commits:
-        agent = is_agent(commit.subject)
+        kind = _author_kind(commit)
         for raw in commit.files:
             path = raw.path
             entry = (raw.new_mode, raw.new_blob) if raw.new_blob else None
             current = accepts[path] if path in accepts else accepted.get(path)
             if (entry[1] if entry else None) == (current[1] if current else None):
                 pending.discard(path)  # back to its accepted version
-            elif agent:
+            elif kind == "agent":
                 pending.add(path)
-            elif path not in pending:
+            elif kind == "owner" and (path not in pending or raw.old_blob == latest.get(path)):
                 accepts[path] = entry
+                pending.discard(path)
+            latest[path] = raw.new_blob
     # Anything else that differs and no agent touched (a merge's own changes) is the owner's.
     rest = [p for p in _changed_paths(state, head) if p not in pending and p not in accepts]
     if rest:
@@ -412,7 +442,15 @@ def changes() -> list[Change]:
         hit = _changes_cache.get(key)
     if hit and hit[0] == (state, head):
         return hit[1]
-    out = _run("diff-tree", "-r", "-z", "-M", "--raw", "--no-abbrev", state, head).stdout.decode(
+    found = _diff_changes(state, head)
+    with _lock:
+        _changes_cache[key] = ((state, head), found)
+    return found
+
+
+def _diff_changes(a: str, b: str) -> list[Change]:
+    """What differs from commit `a` to commit `b`, note by note (moves found), by path."""
+    out = _run("diff-tree", "-r", "-z", "-M", "--raw", "--no-abbrev", a, b).stdout.decode(
         "utf-8", "surrogateescape")
     found: list[Change] = []
     tokens, i = out.split("\0"), 0
@@ -430,9 +468,56 @@ def changes() -> list[Change]:
             found.append(Change(tokens[i], KINDS.get(status, "changed")))
             i += 1
     found.sort(key=lambda c: c.path.casefold())
-    with _lock:
-        _changes_cache[key] = ((state, head), found)
     return found
+
+
+@dataclass(frozen=True)
+class About:
+    """The latest agent commit behind a waiting change: when, and what the agent said."""
+
+    sha: str
+    ts: float
+    summary: str  # the agent's one line ("" when it gave none)
+
+
+_about_cache: dict[str, tuple[tuple[str, str], dict[str, About]]] = {}
+ABOUT_DEPTH = 500  # commits looked through for the agent's latest change to each note
+
+
+def about(found: list[Change] | None = None) -> dict[str, About]:
+    """For each waiting change (by path): the agent's latest commit to it. A change older
+    than the last ABOUT_DEPTH commits has none."""
+    found = changes() if found is None else found
+    if not found:
+        return {}
+    with sync.vault_lock():
+        state, head = _settle()
+    key = get_vault().key
+    with _lock:
+        hit = _about_cache.get(key)
+    if hit and hit[0] == (state, head) and all(c.path in hit[1] for c in found):
+        return hit[1]
+    wanted = {c.path for c in found}
+    out = _run("log", "-z", "--no-merges", "--no-renames", "--raw", "--no-abbrev", f"--max-count={ABOUT_DEPTH}",
+               "--format=%x1e%H%x1f%ct%x1f%an%x1f%s%x1f%b", head).stdout.decode("utf-8", "surrogateescape")
+    result: dict[str, About] = {}
+    for entry in _parse_log(out, 5):
+        if _author_kind(entry) != "agent":
+            continue
+        for raw in entry.files:
+            if raw.path in wanted and raw.path not in result:
+                result[raw.path] = About(entry.sha, entry.ts, _summary(entry.body))
+        if len(result) == len(wanted):
+            break
+    with _lock:
+        _about_cache[key] = ((state, head), result)
+    return result
+
+
+def since(save: Save) -> list[Change]:
+    """Every note that differs now from a save, as a change from the save to now."""
+    with sync.vault_lock():
+        return _diff_changes(save.commit, _head())
 
 
 @dataclass(frozen=True)
@@ -571,21 +656,84 @@ def _pull_first() -> None:
         pass  # answer from the local copy; the commit below rebases if needed
 
 
-def undo(change: Change) -> str:
-    """Put a note back to its accepted version, as a new commit on the vault's branch."""
+def undo(changes: Change | list[Change]) -> str:
+    """Put notes back to their accepted version, as one new commit on the vault's branch."""
+    items = [changes] if isinstance(changes, Change) else list(changes)
+    if not items:
+        return "nothing to commit"
     with sync.vault_lock():
         _pull_first()
         state, head = _settle()
-        before_path = change.old_path or change.path
-        accepted = _tree(state, [before_path]).get(before_path)
-        if change.kind in ("new", "moved") and (vault_root() / change.path).exists():
-            _run("rm", "-q", "--ignore-unmatch", "--", f":(literal){change.path}")
-        if accepted:
-            _run("checkout", state, "--", f":(literal){before_path}")
-        label = f"Undo the change to {before_path}"
+        for change in items:
+            before_path = change.old_path or change.path
+            accepted = _tree(state, [before_path]).get(before_path)
+            if change.kind in ("new", "moved") and (vault_root() / change.path).exists():
+                _run("rm", "-q", "--ignore-unmatch", "--", f":(literal){change.path}")
+            if accepted:
+                _run("checkout", state, "--", f":(literal){before_path}")
+        label = (f"Undo the change to {items[0].old_path or items[0].path}" if len(items) == 1
+                 else f"Undo the changes to {len(items)} notes")
         status = _commit_on_branch(f"{label}\n\n{ACTION}: undo")
         forget(get_vault().key)
         return status
+
+
+def undo_part(path: str, blob: str, which: set[int]) -> str:
+    """Undo some hunks (textdiff.hunks, numbered from the accepted version to the current
+    one) of the change waiting on one note. `blob` is the version they were numbered
+    against: if the note has changed since, nothing is done. What's left stays waiting."""
+    with sync.vault_lock():
+        _pull_first()
+        state, head = _settle()
+        change = next((c for c in changes() if c.path == path), None)
+        current = _tree(head, [path]).get(path)
+        if change is None or change.kind == "deleted" or current is None:
+            raise ReviewError("that change isn't waiting any more")
+        if current[1] != blob:
+            raise ReviewError("the note has changed since this page was opened: reload it and try again")
+        before_path = change.old_path or change.path
+        accepted = _tree(state, [before_path]).get(before_path)
+        old, b1 = blob_text(accepted[1] if accepted else None)
+        new, b2 = blob_text(current[1])
+        if b1 or b2 or new is None:
+            raise ReviewError("only part of a text note can be undone")
+        text = textdiff.revert(old or "", new, which)
+        resolve_inside_vault(path).write_bytes(text.encode("utf-8"))
+        status = _commit_on_branch(f"Undo part of the change to {path}\n\n{ACTION}: undo")
+        forget(get_vault().key)
+        return status
+
+
+def redo(sha: str) -> tuple[str, list[str]]:
+    """Take back one of the dashboard's undos: the notes it touched go back to how the agent
+    left them, waiting for review again. Refused when a note has changed since the undo.
+    Returns (sync status, the notes' paths)."""
+    if not _SHA_RE.match(sha):
+        raise ReviewError("unknown change")
+    with sync.vault_lock():
+        _pull_first()
+        out = _run("log", "-1", "-z", "--no-renames", "--raw", "--no-abbrev",
+                   "--format=%x1e%H%x1f%ct%x1f%an%x1f%s%x1f%b", sha, check=False).stdout.decode(
+            "utf-8", "surrogateescape")
+        entries = _parse_log(out, 5)
+        if not entries or _action(entries[0].body) != "undo" or not entries[0].files:
+            raise ReviewError("only an undo can be redone")
+        files = entries[0].files
+        now = _tree(_head(), [raw.path for raw in files])
+        if any((now[raw.path][1] if raw.path in now else None) != raw.new_blob for raw in files):
+            raise ReviewError("the note has changed since the undo, so it can't be redone")
+        for raw in files:
+            if raw.old_blob:
+                target = resolve_inside_vault(raw.path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(_run("cat-file", "blob", raw.old_blob).stdout)
+            else:
+                _run("rm", "-q", "--ignore-unmatch", "--", f":(literal){raw.path}")
+        paths = [raw.path for raw in files]
+        label = paths[0] if len(paths) == 1 else f"{len(paths)} notes"
+        status = _commit_on_branch(f"Redo the change to {label}\n\n{ACTION}: redo")
+        forget(get_vault().key)
+        return status, [raw.path for raw in files if raw.old_blob]
 
 
 def restore_save(save: Save) -> tuple[str, Save]:
@@ -707,6 +855,12 @@ def version_of(sha: str) -> tuple[float, str, bool] | None:
     if len(parts) != 3 or not parts[0].isdigit():
         return None
     return float(parts[0]), parts[1], is_agent(parts[2])
+
+
+def blob_at_head(path: str) -> str | None:
+    """The blob of a note in the vault's latest commit (what a page about it was made from)."""
+    entry = _tree(_head(), [path]).get(path)
+    return entry[1] if entry else None
 
 
 def text_at(sha: str, path: str) -> str | None:

@@ -67,8 +67,14 @@ def _title(path: str) -> str:
     return name[:-3] if name.lower().endswith(".md") else name
 
 
-def render_note(text: str, path: str, ctx: Context, *, strict_breaks: bool = False) -> Rendered:
-    """Render the note at `path` (vault-relative) whose content is `text`."""
+def render_note(text: str, path: str, ctx: Context, *, strict_breaks: bool = False,
+                annotate: Callable[[list[Token]], list[Token]] | None = None,
+                post: Callable[[str], str] | None = None) -> Rendered:
+    """Render the note at `path` (vault-relative) whose content is `text`.
+
+    For a page showing what changed (the dashboard's review): `annotate` sees the body's
+    tokens before they're rendered (each block knows its source lines, ``Token.map``) and
+    may mark or add to them; `post` gets the body's HTML before it's sanitised."""
     title = _title(path)
     if len(text.encode("utf-8", "replace")) > MAX_NOTE_BYTES:
         body = f'<pre class="plain">{html.escape(text)}</pre>'
@@ -82,7 +88,11 @@ def render_note(text: str, path: str, ctx: Context, *, strict_breaks: bool = Fal
                      and tokens[start + 1].content.strip().lower() == title.lower())
     if title_dropped:  # the page shows the note's name as its title; "# <name>" would say it twice
         del tokens[start:start + 3]
+    if annotate is not None:
+        tokens = annotate(tokens)
     body = md.renderer.render(tokens, md.options, env)
+    if post is not None:
+        body = post(body)
     props, tags = _properties(text, ctx, path, md)
     return Rendered(
         html=_clean(body, ctx, path), properties=_clean(props, ctx, path) if props else "", title=title,

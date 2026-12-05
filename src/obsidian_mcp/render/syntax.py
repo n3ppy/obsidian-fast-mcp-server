@@ -448,11 +448,17 @@ def _render_tag(self: Any, tokens: list[Token], idx: int, options: Any, env: dic
     return f'<a class="tag" href="{_esc(env["ctx"].tag_url(tag))}">#{_esc(tag)}</a>'
 
 
+def _data_attrs(tok: Token) -> str:
+    """A rendered block's own data attributes: its line (``data-line``) and, on a page
+    showing what changed, how it changed (``data-chg``, ``data-hunks``)."""
+    return "".join(f' {name}="{_esc(str(tok.attrGet(name)))}"' for name in ("data-line", "data-chg", "data-hunks")
+                   if tok.attrGet(name))
+
+
 def _render_fence(self: Any, tokens: list[Token], idx: int, options: Any, env: dict) -> str:
     tok = tokens[idx]
     lang = tok.info.strip().split(maxsplit=1)[0].lower() if tok.info.strip() else ""
-    line = tok.attrGet("data-line")
-    data_line = f' data-line="{line}"' if line else ""
+    data_line = _data_attrs(tok)
     flags = env["flags"]
     if lang == "mermaid":
         flags["diagrams"] = True
@@ -473,8 +479,7 @@ def _render_fence(self: Any, tokens: list[Token], idx: int, options: Any, env: d
 
 def _render_code_block(self: Any, tokens: list[Token], idx: int, options: Any, env: dict) -> str:
     tok = tokens[idx]
-    line = tok.attrGet("data-line")
-    data_line = f' data-line="{line}"' if line else ""
+    data_line = _data_attrs(tok)
     return f'<div class="code-block"{data_line}><pre class="code"><code>{_esc(tok.content)}</code></pre></div>\n'
 
 

@@ -297,7 +297,7 @@ def ensure_snapshots(log: ActivityLog, clock: Clock) -> None:
 # -- wikis (file tree) -----------------------------------------------------------------
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif", ".heic")
-_tree_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_tree_cache: dict[str, tuple[float, dict[str, Any], int]] = {}
 
 
 def file_kind(name: str) -> str:
@@ -315,11 +315,12 @@ def tree(vault: Vault) -> dict[str, Any]:
     """The vault as nested folders, sorted like Obsidian (folders first, then A to Z,
     ignoring case). Dot folders and files (.obsidian, .git) are left out. Each folder
     carries ``count`` (files inside it, at any depth) and ``size`` (entries in total).
-    Cached for a minute."""
+    Cached for a minute, or until git next changes the files (a pull, a commit, an undo)."""
     key = str(vault.path)
+    stamp = _git_stamp(vault)
     with _cache_lock:
         hit = _tree_cache.get(key)
-    if hit and time.monotonic() - hit[0] < _VAULT_CACHE_SECONDS:
+    if hit and time.monotonic() - hit[0] < _VAULT_CACHE_SECONDS and hit[2] == stamp:
         return hit[1]
 
     def walk(folder: str, rel: str) -> dict[str, Any]:
@@ -349,8 +350,17 @@ def tree(vault: Vault) -> dict[str, Any]:
 
     result = walk(str(vault.path), "")
     with _cache_lock:
-        _tree_cache[key] = (time.monotonic(), result)
+        _tree_cache[key] = (time.monotonic(), result, stamp)
     return result
+
+
+def _git_stamp(vault: Vault) -> int:
+    """When git last wrote the vault's index (0 without git): every pull, commit and
+    checkout does, so a cached tree from before one is stale."""
+    try:
+        return (vault.path / ".git" / "index").stat().st_mtime_ns
+    except OSError:
+        return 0
 
 
 def find_dir(root: dict[str, Any], path: str) -> dict[str, Any] | None:

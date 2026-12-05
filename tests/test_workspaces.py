@@ -468,18 +468,25 @@ def test_review_in_the_hosted_dashboard_is_each_viewers_own(world) -> None:
             transport = httpx2.ASGITransport(app=Embed(app, world["spaces"]))
             async with httpx2.AsyncClient(transport=transport, base_url=BASE_URL) as web:
                 alice, bob = {"x-test-user": "alice"}, {"x-test-user": "bob"}
-                page = await web.get("/dash/wikis/changes", headers=alice)
-                assert "Plan.md" in page.text and "from Claude" in page.text
+                start = await web.get("/dash/wikis/changes", headers=alice)
+                assert start.headers["location"] == "/dash/wikis/note/notes?path=Plan.md"
+                page = await web.get(start.headers["location"], headers=alice)
+                assert "from Claude" in page.text and "Added by Claude" in page.text
                 main = page.text.split("<main>", 1)[1].split("</main>", 1)[0]
                 assert "vault" not in re.sub(r"<[^>]+>", "", main).lower()
-                assert "Plan.md" not in (await web.get("/dash/wikis/changes", headers=bob)).text
+                wikis = (await web.get("/dash/wikis", headers=alice)).text
+                assert "vault" not in re.sub(r"<[^>]+>", "", wikis.split("<main>", 1)[1]).lower()
+                assert (await web.get("/dash/wikis/changes", headers=bob)).headers["location"] == \
+                    "/dash/wikis?done=clear"
                 form = {"vault": "notes", "path": "Plan.md"}
                 assert (await web.post("/dash/wikis/accept", data={**form, "csrf": "wrong"},
                                        headers=alice)).status_code == 403
                 await web.post("/dash/wikis/accept", data={**form, "csrf": "csrf-token"}, headers=bob)
-                assert "Plan.md" in (await web.get("/dash/wikis/changes", headers=alice)).text
+                assert (await web.get("/dash/wikis/changes", headers=alice)).headers["location"] == \
+                    "/dash/wikis/note/notes?path=Plan.md"  # bob's Keep was on his own "notes"
                 resp = await web.post("/dash/wikis/accept", data={**form, "csrf": "csrf-token"}, headers=alice)
                 assert resp.status_code == 303
-                assert "Nothing to review" in (await web.get("/dash/wikis/changes", headers=alice)).text
+                assert (await web.get("/dash/wikis/changes", headers=alice)).headers["location"] == \
+                    "/dash/wikis?done=clear"
 
     run(check())

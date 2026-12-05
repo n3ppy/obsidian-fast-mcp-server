@@ -5,23 +5,38 @@ from __future__ import annotations
 
 import difflib
 import re
+from collections.abc import Iterable
 from typing import Any
 
-from fasthtml.common import Del, Div, Ins, P, Span, Table, Tbody, Td, Tr
+from fasthtml.common import Del, Div, Ins, P, Table, Tbody, Td, Tr
 
-from ..review import Version
+from ..review import Change, Version
 
 CONTEXT = 3  # unchanged lines shown around each change
 MAX_ROWS = 1500  # a longer diff is cut short
 _WORDS = re.compile(r"(\s+|[^\w\s])")
 
-KIND_WORDS = {"new": "New", "changed": "Changed", "deleted": "Deleted", "moved": "Moved"}
 STATUS_WORDS = {"A": "Created", "M": "Changed", "T": "Changed", "D": "Deleted", "R": "Moved"}
 
 
-def mark(kind: str) -> Any:
-    """The violet dot and word on a note waiting for review."""
-    return Span(KIND_WORDS.get(kind, "Changed"), cls="mark", title="Waiting for your review")
+def tint(kind: str) -> str:
+    """The colour class of a kind of change: green for new, red for deleted, yellow for
+    edited. A move counts as an edit, so there are only three colours."""
+    return f"k-{kind}" if kind in ("new", "deleted") else "k-changed"
+
+
+def folder_tints(changes: Iterable[Change]) -> dict[str, tuple[int, str]]:
+    """Each folder holding a change, at any depth: (changes inside, colour class). Green
+    when everything inside is new, red when it's all deleted, otherwise yellow."""
+    folders: dict[str, tuple[int, str]] = {}
+    for c in changes:
+        colour = tint(c.kind)
+        parts = c.path.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            key = "/".join(parts[:i])
+            n, was = folders.get(key, (0, colour))
+            folders[key] = (n + 1, was if was == colour else "k-changed")
+    return folders
 
 
 def who(version: Version) -> tuple[str, str]:

@@ -8,11 +8,18 @@
 //
 // Everything is served from this site; the page's Content-Security-Policy allows no
 // other scripts and no inline ones. Without this script the note still reads: math and
-// diagrams show their source.
+// diagrams show their source. A note with a change to review is on the page twice (Read
+// and Changes, one of them hidden): both are set up.
 (function () {
   "use strict";
-  var note = document.querySelector("article[data-note]");
-  if (!note) return;
+  var notes = Array.prototype.slice.call(document.querySelectorAll("article[data-note]"));
+  if (!notes.length) return;
+  var note = notes[0];
+  function all(selector) {
+    return notes.reduce(function (found, n) {
+      return found.concat(Array.prototype.slice.call(n.querySelectorAll(selector)));
+    }, []);
+  }
   var assets = note.getAttribute("data-assets") || "";
   var opener = note.getAttribute("data-open") || "";
 
@@ -41,7 +48,7 @@
   }
 
   // -- math ----------------------------------------------------------------------------
-  var maths = note.querySelectorAll(".math");
+  var maths = all(".math");
   if (maths.length) {
     stylesheet("vendor/katex/katex.min.css");
     script("vendor/katex/katex.min.js")
@@ -62,11 +69,11 @@
           }
         });
       })
-      .catch(function () { note.classList.add("no-math"); });
+      .catch(function () { notes.forEach(function (n) { n.classList.add("no-math"); }); });
   }
 
   // -- diagrams --------------------------------------------------------------------------
-  var diagrams = note.querySelectorAll(".diagram[data-diagram]");
+  var diagrams = all(".diagram[data-diagram]");
   if (diagrams.length) {
     script("vendor/pele/pele.global.js").then(function () {
       diagrams.forEach(function (el) {
@@ -100,12 +107,12 @@
         });
         el.classList.add("drawn");
       });
-    }).catch(function () { note.classList.add("no-diagrams"); });
+    }).catch(function () { notes.forEach(function (n) { n.classList.add("no-diagrams"); }); });
   }
 
   // -- copy buttons on code ----------------------------------------------------------------
   if (navigator.clipboard) {
-    note.querySelectorAll(".code-block").forEach(function (block) {
+    all(".code-block").forEach(function (block) {
       var pre = block.querySelector("pre");
       if (!pre) return;
       var button = document.createElement("button");
@@ -124,11 +131,11 @@
 
   // -- cited lines (#L4 or #L4-L5) -----------------------------------------------------------
   function cited() {
-    note.querySelectorAll(".cited").forEach(function (el) { el.classList.remove("cited"); });
+    all(".cited").forEach(function (el) { el.classList.remove("cited"); });
     var m = /^#L(\d+)(?:-L(\d+))?$/.exec(location.hash);
     if (!m) return;
     var from = +m[1], to = m[2] ? +m[2] : from;
-    var hits = Array.prototype.filter.call(note.querySelectorAll("[data-line]"), function (el) {
+    var hits = all("[data-line]").filter(function (el) {
       var line = +el.getAttribute("data-line");
       return line >= from && line <= to;
     });
@@ -137,7 +144,8 @@
       return !hits.some(function (other) { return other !== el && other.contains(el); });
     });
     hits.forEach(function (el) { el.classList.add("cited"); });
-    if (hits.length) hits[0].scrollIntoView({ block: "center" });
+    var first = hits.find(function (el) { return !el.closest("article[hidden]"); });
+    if (first) first.scrollIntoView({ block: "center" });
   }
   cited();
   window.addEventListener("hashchange", cited);

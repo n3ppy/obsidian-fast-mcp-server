@@ -134,7 +134,7 @@ def test_the_wikis_tree_opens_notes_here_and_github_on_hover(notes, monkeypatch)
     start_tag(plain, "a", href="/dash/wikis/note/principal?path=Inbox/Welcome.md", class_="file")
     assert re.search(r'<a href="/dash/wikis/file/principal\?path=images/pic.png" target="_blank"[^>]*class="file"',
                      plain)  # an image opens the file itself
-    assert 'class="gh"' not in plain and "Click a note to read it." in plain
+    assert 'class="gh"' not in plain and "Click a note to read it" not in plain
 
     monkeypatch.setattr(gitstats, "web_url", lambda vault, sha=None: "https://github.com/me/vault")
     with_github = run(check(True))
@@ -143,7 +143,7 @@ def test_the_wikis_tree_opens_notes_here_and_github_on_hover(notes, monkeypatch)
     start_tag(item, "a", href="https://github.com/me/vault/blob/HEAD/Inbox/Welcome.md", class_="gh", target="_blank",
               rel="noopener", title="Open on GitHub", aria_label="Open Welcome on GitHub")  # ...GitHub beside it
     assert item.index('class="meta"') < item.index('class="gh"')  # at the far right
-    assert "or the GitHub mark beside it to open it on GitHub" in with_github
+    assert "GitHub mark beside it" not in with_github  # no legend under the tree
 
     async def note_page() -> str:
         async with Web(make_server()) as web:

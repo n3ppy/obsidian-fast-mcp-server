@@ -189,27 +189,38 @@ e.g. `Australia/Perth`, so days and times are yours).
 ### Reviewing Claude's changes
 
 Claude's changes land straight away (committed, pushed, on your devices at their next
-sync), and the dashboard keeps track of which ones you've looked at. On Wikis, a note
-Claude changed is tinted, with a violet **New**, **Changed**, **Moved** or **Deleted**, until
-you accept it; a folder shows how many it holds, and a deleted note stays in the tree,
-struck through. Your own edits (from Obsidian on any device) never need accepting.
+sync), and the dashboard keeps track of which ones you've looked at.
 
-- **Review** (`/dash/wikis/changes`): the notes waiting, and a line diff of each since you
-  last accepted it, with **Accept** and **Undo** (keys: `j`/`k`, `a`, `u`). Undo puts the
-  note back as a new commit, so every device gets it.
-- **Save State** accepts everything and keeps the moment, named if you like. **Saves**
-  lists them; **Restore** puts every note back as it was, as one new commit, after saving
-  how things are first, so a restore can be undone too.
+- **Colours on Wikis.** A note Claude changed is highlighted until you keep it: green for
+  new, yellow for edited (or moved), red and struck through for deleted. So is every
+  folder above it: green when everything changed inside is new, red when it's all
+  deleted, yellow otherwise. **Review →** opens the newest.
+- **The note is the review page.** It opens in **Changes**: the note as it reads,
+  with added words tinted, removed words as a small ⌫ (tap to read them; a short swap
+  shows as `old → new`) and removed paragraphs folded. **Read** shows the clean note,
+  with a bar in the margin beside each change. The switch (or `d`) is remembered.
+- **The bar at the bottom** steps through every change waiting (`‹ 2 of 7 ›`, keys `j`
+  and `k`), says what Claude did and why (its `summary`, when it gave one), and has
+  **Undo** (`u`) and **Keep** (`y`); either moves on to the next change. Changes Claude
+  made together (within ten minutes) can be kept or undone all at once.
+- **Undo one part.** The ↺ beside a changed paragraph undoes just that part; the rest
+  stays waiting. After any undo, **Redo** puts Claude's version back.
+- **Your own edits** (from Obsidian on any device) never need keeping, and editing a
+  note Claude changed keeps that change: you've seen it.
+- **Save State** keeps everything in one click and makes a restore point (named on
+  **Saves**, if you like). A save's page lists every note that's different now: compare
+  one with how it was, **Restore** it, or **Restore everything** (how things are is saved
+  first, so a restore can be undone too).
 - **History**: the clock beside a file (or the History button on a note) opens every
   change to it, following moves: who made it (Claude or you), when, the diff, the note
   as it was, and **Restore this version**.
 
-It's all git. A branch, `kintex/state`, holds the version of each note you've accepted;
-saves are tags (`kintex/save/<time>`). Both are pushed with the notes and only ever move
-forward (no force-push, no deleted branches), and the vault's own branch is never
-rewritten. Commits made by the server's tools (`obsidian-mcp: ...`) are Claude's; any other
-commit is yours. Review needs Git sync. `OBSIDIAN_REVIEW_PREFIX` changes the `kintex`
-namespace.
+It's all git. A branch, `kintex/state`, holds the version of each note you've kept; saves
+are tags (`kintex/save/<time>`). Both are pushed with the notes and only ever move forward
+(no force-push, no deleted branches), and the vault's own branch is never rewritten: every
+undo, redo and restore is a new commit. Commits made by the server's tools
+(`obsidian-mcp: ...`) are Claude's, and their body is Claude's `summary`; any other commit
+is yours. Review needs Git sync. `OBSIDIAN_REVIEW_PREFIX` changes the `kintex` namespace.
 
 With several vaults (`OBSIDIAN_EXTRA_VAULTS`), a switcher next to the title picks one,
 and every tab then counts that vault alone; "All vaults" (the default) counts them
@@ -405,10 +416,10 @@ All vault tools below also accept `vault` (see above).
 | `get_backlinks(path)` | Notes linking to this one, with the line of each link. |
 | `get_links(path)` | Outgoing links, resolved to paths; lists links to missing notes. |
 | `find_orphans(include_without_outgoing=false)` | Notes nothing links to. |
-| `write_note(path, content, overwrite=false)` | Create (or overwrite) a note. |
-| `append_note(path, content)` | Append text to a note, creating it if needed. |
-| `insert_under_heading(path, heading, content, create_if_missing=true)` | Insert text at the end of a section. |
-| `delete_note(path)` | Delete a note (committed, so recoverable from Git history). |
+| `write_note(path, content, overwrite=false, summary?)` | Create (or overwrite) a note. |
+| `append_note(path, content, summary?)` | Append text to a note, creating it if needed. |
+| `insert_under_heading(path, heading, content, create_if_missing=true, summary?)` | Insert text at the end of a section. |
+| `delete_note(path, summary?)` | Delete a note (committed, so recoverable from Git history). |
 | `read_pdf(path, page_start?, page_end?, joined=true)` | Extract PDF text. |
 | `sync_vault(action="both")` | Manually pull/push/both (every vault unless `vault` is given). No-op if Git sync is off. |
 
@@ -429,8 +440,9 @@ OAuth flow claude.ai uses, against a local Git remote standing in for GitHub.
 `tests/test_tools_unchanged.py` fails if a tool's definition changes by accident, and
 `tests/test_dashboard.py` covers the activity log, dashboard sign-in and pages.
 `tests/test_workspaces.py` covers embedding: users can't see each other's vaults.
-`tests/test_review.py` and `tests/test_dashboard_review.py` cover review, Save State, undo,
-restore and history against a remote that refuses force-pushes, as hosted git does.
+`tests/test_review.py` and `tests/test_dashboard_review.py` cover review, Save State, undo
+(of a note, a part, several), redo, restore and history against a remote that refuses
+force-pushes, as hosted git does; `tests/test_marked.py` covers how a change is shown in a note.
 `tests/test_render.py` covers the note renderer: every feature, the limits and the attack
 lines in `tests/render/fixture.md`, compared with `tests/render/fixture.html` (rebuild it
 after a deliberate change with `RENDER_GOLDEN=1 pytest tests/test_render.py`, and read the
@@ -452,10 +464,12 @@ src/obsidian_mcp/
   config.py      environment settings
   activity.py    activity log: one row per tool call (SQLite)
   gitstats.py    read-only views of the vault's git history
-  review.py      which changes you've reviewed (kintex/state), Save State, undo, restore, history
+  review.py      which changes you've reviewed (kintex/state), Save State, undo, redo, restore, history
+  textdiff.py    a note's line diff in hunks, and putting some of them back
   workspace.py   embedding: one workspace (vaults, log, time zone) per caller
   dashboard/     the /dash web app (FastHTML): sign-in, pages, stats, SVG charts, the note
-                 viewer (viewer.py) and its static files (static/: note.js, note.css, KaTeX, Pele)
+                 viewer (viewer.py), a note with its changes shown in place (marked.py) and its
+                 static files (static/: note.js, note.css, dash.js, KaTeX, Pele)
   render/        notes as web pages: Obsidian Flavored Markdown to safe HTML
 ```
 
@@ -481,8 +495,10 @@ Forked from [Axel687/mcp_obsiCC_IOS](https://github.com/Axel687/mcp_obsiCC_IOS) 
 - Can be embedded by an app serving many users (workspaces, per-vault git credentials
   and locks), and handles a first push to an empty repository.
 - The dashboard has a vault switcher: with several vaults, each tab can show one of them.
-- Review of Claude's changes in the dashboard: accept, undo, Save State, restore and each
-  note's history, kept in git.
+- Review of Claude's changes in the dashboard, kept in git: changes coloured in the tree
+  and shown in place on the note, keep or undo (a whole note, one part, or everything
+  changed together), redo, Save State, restore, and each note's history. The changing
+  tools take an optional `summary`, shown when the change is reviewed.
 
 ## License
 

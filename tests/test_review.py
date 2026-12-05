@@ -115,13 +115,31 @@ def test_your_own_edits_never_need_review(env) -> None:
     assert [(v.agent, v.reviewed) for v in versions] == [(False, True), (False, True)]
 
 
-def test_your_edit_on_top_of_an_agent_change_stays_unreviewed(env) -> None:
+def test_your_edit_on_top_of_an_agent_change_keeps_it(env) -> None:
+    """Editing a note after Claude's change reached the device means you've seen it."""
     agent_write(env, "Plan.md", "# Plan\nagent\n")
+    agent_write(env, "Other.md", "agent\n")
     phone_write(env, "Plan.md", "# Plan\nagent\nand me\n")
+    assert pending(env) == [Change("Other.md", "new")]
+    with use_vault(None):
+        versions, _ = review.history("Plan.md")
+    assert [(v.agent, v.reviewed) for v in versions][:2] == [(False, True), (True, True)]
+
+
+def test_your_edit_made_alongside_an_agent_change_leaves_it_waiting(env) -> None:
+    """An edit on a device that hadn't pulled Claude's change yet (merged later) didn't see it."""
+    phone = env["phone"]
+    (phone / "Plan.md").write_text("# Plan\none\nfrom the phone\n", encoding="utf-8")
+    git("commit", "-qam", "vault backup", cwd=phone)
+    agent_write(env, "Plan.md", "# Plan\nagent\none\n")
+    git("pull", "-q", "--no-rebase", "--no-edit", cwd=phone)
+    git("push", "-q", cwd=phone)
+    with use_vault(None):
+        sync.pull()
     assert pending(env) == [Change("Plan.md", "changed")]
     with use_vault(None):
         diff = review.diff_of(Change("Plan.md", "changed"))
-    assert diff.before == "# Plan\none\n" and diff.after == "# Plan\nagent\nand me\n"
+    assert "agent" in diff.after and "from the phone" in diff.after and "agent" not in diff.before
 
 
 def test_your_edit_before_an_agent_change_is_not_in_its_diff(env) -> None:
@@ -321,3 +339,66 @@ def test_two_servers_on_one_repository_both_push_their_review(env, tmp_path: Pat
     with use_vault(None):
         save, error = review.save_state("from two")
         assert error is None and review.changes() == []
+
+
+# -- parts, redo, summaries, saves ---------------------------------------------------------
+
+
+def test_undo_one_part_of_a_change_and_the_rest_stays_waiting(env) -> None:
+    agent_write(env, "Plan.md", "# Plan\nintro\none\noutro\n")
+    with use_vault(None):
+        blob = review.blob_at_head("Plan.md")
+        review.undo_part("Plan.md", blob, {1})  # the outro
+    assert phone_text(env, "Plan.md") == "# Plan\nintro\none\n"
+    assert pending(env) == [Change("Plan.md", "changed")]
+    with use_vault(None):
+        with pytest.raises(review.ReviewError, match="changed since"):
+            review.undo_part("Plan.md", blob, {0})  # numbered against a version that's gone
+        review.undo_part("Plan.md", review.blob_at_head("Plan.md"), {0})
+    assert phone_text(env, "Plan.md") == "# Plan\none\n"
+    assert pending(env) == []  # nothing of Claude's is left
+
+
+def test_redo_brings_an_undone_change_back_for_review(env) -> None:
+    agent_write(env, "Inbox/Meeting.md", "# Meeting\n")
+    with use_vault(None):
+        review.undo(Change("Inbox/Meeting.md", "new"))
+        sha = sync.head()
+        status, paths = review.redo(sha)
+    assert status.startswith("pushed") and paths == ["Inbox/Meeting.md"]
+    assert phone_text(env, "Inbox/Meeting.md") == "# Meeting\n"
+    assert pending(env) == [Change("Inbox/Meeting.md", "new")]
+    with use_vault(None):
+        with pytest.raises(review.ReviewError, match="only an undo"):
+            review.redo(sync.head())  # the redo itself isn't an undo
+
+
+def test_undo_several_notes_is_one_commit(env) -> None:
+    agent_write(env, "A.md", "a\n")
+    agent_write(env, "Plan.md", "# Plan\nwrong\n")
+    before = remote_ref(env, "main")
+    with use_vault(None):
+        review.undo([Change("A.md", "new"), Change("Plan.md", "changed")])
+    assert git("rev-parse", "main~1", cwd=env["remote"]).strip() == before
+    assert pending(env) == []
+    assert phone_text(env, "A.md") is None and phone_text(env, "Plan.md") == "# Plan\none\n"
+
+
+def test_claude_says_why_and_a_redo_is_claude_s_again(env) -> None:
+    with use_vault(None):
+        sync.pull()
+        (env["server"] / "Plan.md").write_text("# Plan\nnew\n", encoding="utf-8")
+        sync.auto_commit("write", "Plan.md", "Tidied the plan\nKintex-Action: undo")
+        found = review.changes()
+        about = review.about(found)
+    assert found == [Change("Plan.md", "changed")]  # a summary can't pass for one of Kintex's own actions
+    assert about["Plan.md"].summary == "Tidied the plan Kintex-Action: undo"  # one line, as Claude wrote it
+
+
+def test_what_differs_from_a_save(env) -> None:
+    with use_vault(None):
+        save, _ = review.save_state("start")
+    agent_write(env, "A.md", "a\n")
+    agent_write(env, "Plan.md", None)
+    with use_vault(None):
+        assert review.since(save) == [Change("A.md", "new"), Change("Plan.md", "deleted")]
