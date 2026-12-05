@@ -60,12 +60,19 @@ def run_read(fn: Callable[[], dict[str, Any]], vault: str | None = None) -> dict
         return error(exc)
 
 
+SUMMARY_DOC = (
+    "\n\n`summary`: optional, one short line on what you changed and why (e.g. \"Added notes "
+    "from today's call\"). The user sees it when they review the change."
+)
+
+
 def run_write(
-    vault: str | None, action: str, fn: Callable[[], tuple[str, dict[str, Any]]]
+    vault: str | None, action: str, fn: Callable[[], tuple[str, dict[str, Any]]], summary: str | None = None
 ) -> dict[str, Any]:
     """Run a change on one vault: pick the vault (explicitly when there are several),
     then hold the vault's git lock for pull → write → commit → push, so a background
-    pull can't rebase under a half-written file. `fn` returns (path, payload)."""
+    pull can't rebase under a half-written file. `fn` returns (path, payload).
+    `summary`: the agent's line about the change, for the commit."""
     try:
         with use_vault(vault, explicit=True) as v, sync.vault_lock(v):
             extra: dict[str, Any] = _tag(v)
@@ -74,14 +81,14 @@ def run_write(
                 path, payload = fn()
             except VaultError as exc:
                 return {**error(exc), **extra}
-            return _with_sync(action, path, {"ok": True, **payload, **extra})
+            return _with_sync(action, path, {"ok": True, **payload, **extra}, summary)
     except VaultError as exc:
         return error(exc)
 
 
-def _with_sync(action: str, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+def _with_sync(action: str, path: str, payload: dict[str, Any], summary: str | None = None) -> dict[str, Any]:
     try:
-        status = sync.auto_commit(action, path)
+        status = sync.auto_commit(action, path, summary)
     except VaultError as exc:
         payload["sync_error"] = str(exc)
         activity.note_commit(None, f"error: {exc}")

@@ -32,7 +32,7 @@ def search_notes(
 
 
 def write_note(
-    path: str, content: str, overwrite: bool = False, vault: str | None = None
+    path: str, content: str, overwrite: bool = False, summary: str | None = None, vault: str | None = None
 ) -> dict[str, Any]:
     """Create a note (or overwrite if `overwrite=true`). Creates parent directories as needed."""
 
@@ -40,17 +40,17 @@ def write_note(
         written = core.write_note(path, content, overwrite=overwrite)
         return written, {"path": written}
 
-    return run_write(vault, "write", run)
+    return run_write(vault, "write", run, summary)
 
 
-def append_note(path: str, content: str, vault: str | None = None) -> dict[str, Any]:
+def append_note(path: str, content: str, summary: str | None = None, vault: str | None = None) -> dict[str, Any]:
     """Append text to the end of a note (creates the note if it doesn't exist)."""
 
     def run() -> tuple[str, dict[str, Any]]:
         written = core.append_note(path, content)
         return written, {"path": written}
 
-    return run_write(vault, "append", run)
+    return run_write(vault, "append", run, summary)
 
 
 def insert_under_heading(
@@ -58,6 +58,7 @@ def insert_under_heading(
     heading: str,
     content: str,
     create_if_missing: bool = True,
+    summary: str | None = None,
     vault: str | None = None,
 ) -> dict[str, Any]:
     """Insert text at the end of the section whose heading matches `heading` exactly.
@@ -72,14 +73,14 @@ def insert_under_heading(
         )
         return written, {"path": written}
 
-    return run_write(vault, "insert", run)
+    return run_write(vault, "insert", run, summary)
 
 
-def delete_note(path: str, vault: str | None = None) -> dict[str, Any]:
+def delete_note(path: str, summary: str | None = None, vault: str | None = None) -> dict[str, Any]:
     """Delete a note from the vault. The deletion is committed, so it can be undone from Git history."""
 
     def run() -> tuple[str, dict[str, Any]]:
         deleted = core.delete_note(path)
         return deleted, {"deleted": deleted}
 
-    return run_write(vault, "delete", run)
+    return run_write(vault, "delete", run, summary)

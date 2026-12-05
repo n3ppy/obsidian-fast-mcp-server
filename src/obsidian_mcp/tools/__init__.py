@@ -11,7 +11,7 @@ from typing import Any
 
 from mcp.types import ToolAnnotations
 
-from ._runtime import ADD, CHANGE, READ, VAULT_DOC
+from ._runtime import ADD, CHANGE, READ, SUMMARY_DOC, VAULT_DOC
 from .attachments import read_pdf
 from .graph import find_orphans, get_backlinks, get_links, list_tags, notes_with_tag, vault_overview
 from .notes import (
@@ -43,6 +43,10 @@ TOOLS: list[tuple[Callable[..., Any], ToolAnnotations]] = [
     (delete_note, CHANGE),
     (sync_vault, ADD),
 ]
+
+# The changes take a `summary` for the user's review, documented the same way.
+for _fn in (append_note, insert_under_heading, write_note, delete_note):
+    _fn.__doc__ = (_fn.__doc__ or "").rstrip() + SUMMARY_DOC
 
 # Tools that take `vault` all document it the same way (list_vaults and sync_vault
 # describe it themselves).

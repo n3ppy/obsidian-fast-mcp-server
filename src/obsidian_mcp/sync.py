@@ -342,15 +342,21 @@ def ahead_behind() -> tuple[int, int] | None:
     return int(parts[0]), int(parts[1])
 
 
-def auto_commit(action: str, path: str) -> str:
-    """Convenience wrapper used by the server after successful writes."""
+def auto_commit(action: str, path: str, summary: str | None = None) -> str:
+    """Convenience wrapper used by the server after successful writes. `summary`: the
+    agent's one line about why, kept as the commit's body (the dashboard shows it when the
+    change is reviewed)."""
     if not is_enabled() or not auto_push_enabled():
         return "auto-push off"
     from . import review  # review builds on this module
 
+    message = f"obsidian-mcp: {action} {path}"
+    said = " ".join((summary or "").split())[:200]
+    if said:
+        message += f"\n\n{said}"
     with vault_lock():
         review.start()  # an agent's change is never taken as already reviewed
-        return commit_and_push(f"obsidian-mcp: {action} {path}")
+        return commit_and_push(message)
 
 
 def bootstrap_all() -> list[str]:

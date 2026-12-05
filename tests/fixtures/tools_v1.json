@@ -336,7 +336,7 @@
  },
  {
   "name": "append_note",
-  "description": "Append text to the end of a note (creates the note if it doesn't exist). `vault`: name of the vault to use (see `list_vaults`). Optional for reading (main vault by default); required for changes when several vaults are configured.",
+  "description": "Append text to the end of a note (creates the note if it doesn't exist). `summary`: optional, one short line on what you changed and why (e.g. \"Added notes from today's call\"). The user sees it when they review the change. `vault`: name of the vault to use (see `list_vaults`). Optional for reading (main vault by default); required for changes when several vaults are configured.",
   "annotations": {
    "readOnlyHint": false,
    "destructiveHint": false,
@@ -348,6 +348,17 @@
    },
    "content": {
     "type": "string"
+   },
+   "summary": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null
    },
    "vault": {
     "anyOf": [
@@ -368,7 +379,7 @@
  },
  {
   "name": "insert_under_heading",
-  "description": "Insert text at the end of the section whose heading matches `heading` exactly. If the heading isn't present and `create_if_missing` is true, a new `## heading` section is appended with the content underneath. `vault`: name of the vault to use (see `list_vaults`). Optional for reading (main vault by default); required for changes when several vaults are configured.",
+  "description": "Insert text at the end of the section whose heading matches `heading` exactly. If the heading isn't present and `create_if_missing` is true, a new `## heading` section is appended with the content underneath. `summary`: optional, one short line on what you changed and why (e.g. \"Added notes from today's call\"). The user sees it when they review the change. `vault`: name of the vault to use (see `list_vaults`). Optional for reading (main vault by default); required for changes when several vaults are configured.",
   "annotations": {
    "readOnlyHint": false,
    "destructiveHint": false,
@@ -387,6 +398,17 @@
    "create_if_missing": {
     "type": "boolean",
     "default": true
+   },
+   "summary": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null
    },
    "vault": {
     "anyOf": [
@@ -408,7 +430,7 @@
  },
  {
   "name": "write_note",
-  "description": "Create a note (or overwrite if `overwrite=true`). Creates parent directories as needed. `vault`: name of the vault to use (see `list_vaults`). Optional for reading (main vault by default); required for changes when several vaults are configured.",
+  "description": "Create a note (or overwrite if `overwrite=true`). Creates parent directories as needed. `summary`: optional, one short line on what you changed and why (e.g. \"Added notes from today's call\"). The user sees it when they review the change. `vault`: name of the vault to use (see `list_vaults`). Optional for reading (main vault by default); required for changes when several vaults are configured.",
   "annotations": {
    "readOnlyHint": false,
    "destructiveHint": true,
@@ -424,6 +446,17 @@
    "overwrite": {
     "type": "boolean",
     "default": false
+   },
+   "summary": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null
    },
    "vault": {
     "anyOf": [
@@ -444,7 +477,7 @@
  },
  {
   "name": "delete_note",
-  "description": "Delete a note from the vault. The deletion is committed, so it can be undone from Git history. `vault`: name of the vault to use (see `list_vaults`). Optional for reading (main vault by default); required for changes when several vaults are configured.",
+  "description": "Delete a note from the vault. The deletion is committed, so it can be undone from Git history. `summary`: optional, one short line on what you changed and why (e.g. \"Added notes from today's call\"). The user sees it when they review the change. `vault`: name of the vault to use (see `list_vaults`). Optional for reading (main vault by default); required for changes when several vaults are configured.",
   "annotations": {
    "readOnlyHint": false,
    "destructiveHint": true,
@@ -453,6 +486,17 @@
   "parameters": {
    "path": {
     "type": "string"
+   },
+   "summary": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null
    },
    "vault": {
     "anyOf": [
