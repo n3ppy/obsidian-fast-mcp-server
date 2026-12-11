@@ -20,6 +20,7 @@
     find: root.getAttribute("data-find"), note: root.getAttribute("data-note"), cyto: root.getAttribute("data-cyto"),
   };
   var layerName = root.getAttribute("data-layer") || "";
+  var layerKey = root.getAttribute("data-layer-key") || "fact"; // the key's word for the app's lines
   var canvas = document.getElementById("graph-canvas");
   var panel = document.getElementById("graph-panel");
   var body = document.getElementById("graph-panel-body");
@@ -644,7 +645,7 @@
     if (kinds.other && items.length) items.push(["other", "other"]);
     if (kinds.note && !items.length) items.push(["note", "note"]);
     items.push(["line-link", "your link"]);
-    if (types.fact) items.push(["line-fact", "Kintex"]);
+    if (types.fact) items.push(["line-fact", layerKey]);
     if (types.past) items.push(["line-past", "past"]);
     if (types.disputed) items.push(["line-disputed", "disputed"]);
     if (types.nonote) items.push(["nonote", "no note yet"]);

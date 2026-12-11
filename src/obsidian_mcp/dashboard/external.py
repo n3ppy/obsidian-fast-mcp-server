@@ -37,13 +37,15 @@ class GraphLayer:
     core's notes-and-links graph: the same JSON (``graph.py``), plus edges of type ``fact``
     and nodes without a note, which the second toggle (``label``) shows and hides. ``panel``
     answers ``?id=`` with the selected node's panel (HTML, escaped by the app), and ``find``
-    answers ``?q=`` with the filter's picks (JSON: ``[{"id", "name", "kind"}]``). ``note`` is a
+    answers ``?q=`` with the filter's picks (JSON: ``[{"id", "name", "kind"}]``). ``key`` names
+    the ``fact`` lines in the graph's key, e.g. the app's name ("fact" if empty). ``note`` is a
     line under the counts (FT), shown with or without data, e.g. what a paid plan adds."""
 
     data: str = ""
     panel: str = ""
     find: str = ""
     label: str = ""
+    key: str = ""
     note: Any = None
 
 

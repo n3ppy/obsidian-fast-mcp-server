@@ -179,17 +179,18 @@ def test_an_embedding_app_adds_its_layer_and_panel_to_the_graph(world) -> None:
 
     def layer(vault: str) -> GraphLayer:
         return GraphLayer(data=f"/app/graph?kb={vault}", panel="/app/entity", find="/app/find",
-                          label="What Kintex learned", note=Span("Counts from ", A("Kintex", href="/k")))
+                          label="What Acme learned", key="Acme", note=Span("Counts from ", A("Acme", href="/k")))
 
     (page,) = run(browse(world, [("/dash/wikis?view=graph", "alice")], graph=layer))
     assert 'data-graph="/app/graph?kb=notes"' in page.text and 'data-panel="/app/entity"' in page.text
-    assert 'data-find="/app/find"' in page.text and 'data-layer="What Kintex learned"' in page.text
-    assert "Your links" in page.text and "What Kintex learned</label>" in page.text
+    assert 'data-find="/app/find"' in page.text and 'data-layer="What Acme learned"' in page.text
+    assert 'data-layer-key="Acme"' in page.text
+    assert "Your links" in page.text and "What Acme learned</label>" in page.text
     assert 'class="graph-note"' in page.text and 'href="/k"' in page.text
 
     (free,) = run(browse(world, [("/dash/wikis?view=graph", "alice")],
-                         graph=lambda vault: GraphLayer(note="Kintex Pro adds what your notes say.")))
-    assert 'data-graph="/dash/wikis/graph/notes"' in free.text and "Kintex Pro adds what your notes say." in free.text
+                         graph=lambda vault: GraphLayer(note="Acme Pro adds what your notes say.")))
+    assert 'data-graph="/dash/wikis/graph/notes"' in free.text and "Acme Pro adds what your notes say." in free.text
     toggles = re.search(r'<div[^>]*id="graph-toggles"[^>]*>', free.text)
     assert toggles and "hidden" in toggles.group(0) and "Your links" not in free.text
 
