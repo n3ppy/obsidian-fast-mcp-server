@@ -30,7 +30,6 @@
   var finder = document.getElementById("graph-find");
   var picks = document.getElementById("graph-picks");
   var phone = window.matchMedia("(max-width: 759px)");
-  var still = window.matchMedia("(prefers-reduced-motion: reduce)");
   var memo = "kx-graph:" + (root.getAttribute("data-vault") || "");
   var cy = null, overview = null, colours = null, selected = null, tip = null;
   var hidden = { base: false, extra: false };
@@ -99,12 +98,25 @@
     return images[k];
   }
 
-  // Labels stay the same size on screen at any zoom, and never overlap: the hovered and selected
-  // node first, then its neighbours, then by size and links, each placed only where it fits.
-  // Small nodes join in once zoomed in, so more names appear the closer you look.
-  var measure = null, widths = {}, labelled = {}, lastZoom = null;
+  // Labels stay the same size on screen at any zoom, and never overlap each other or cover a
+  // node: the hovered and selected node first, then its neighbours, then by size and links, each
+  // placed only where it fits. Small nodes join in once zoomed in, so more names appear the
+  // closer you look.
+  // Each node carries its label, the label's side and its drawing order as data (lab, side, z),
+  // changed only when they change: Cytoscape redraws an element whose data changed, where a
+  // label moved by a style function alone can keep a stale, blank texture.
+  var measure = null, widths = {}, lastZoom = null, styledZoom = null;
   function fixed(px) { return function (ele) { return px / ele.cy().zoom(); }; }
-  function label(ele) { return labelled[ele.id()] ? ele.data("name") : ""; }
+  // Where a label sits: below its node, or above, right or left where below is taken.
+  function side(ele) { return ele.data("side") || "b"; }
+  function drawn(n) { return n.data("kind") === "other" ? 7 : SIZE[n.data("imp")]; }
+  function gap(ele) { return (drawn(ele) - ele.data("hit")) / 2; } // from the hit area to the shape
+  function labelBox(p, h, w, s) { // on screen: p the node's centre, h its drawn half-size, w the label's width
+    if (s === "b") return [p.x - w / 2, p.y + h - 2, p.x + w / 2, p.y + h + 20];
+    if (s === "t") return [p.x - w / 2, p.y - h - 20, p.x + w / 2, p.y - h + 2];
+    if (s === "r") return [p.x + h, p.y - 11, p.x + h + 4 + w, p.y + 11];
+    return [p.x - h - 4 - w, p.y - 11, p.x - h, p.y + 11];
+  }
   function textWidth(name) {
     if (widths[name] === undefined) {
       if (!measure) {
@@ -118,26 +130,61 @@
   function first(n) { return n.hasClass("on") || n.hasClass("hover") || n.hasClass("lab") ? 2 : n.hasClass("near") ? 1 : 0; }
   function placeLabels() {
     if (!cy) return;
-    var z = cy.zoom(), taken = [], next = {};
+    var z = cy.zoom(), W = cy.width(), H = cy.height(), taken = [], named = [], next = {}, order = {}, k = 0;
+    var shown = cy.nodes().filter(function (n) { return !n.hasClass("off"); });
     lastZoom = z;
-    cy.nodes().filter(function (n) { return !n.hasClass("off"); }).sort(function (a, b) {
+    var bodies = {}; // each node as drawn
+    shown.forEach(function (n) {
+      var p = n.renderedPosition(), h = drawn(n) * z / 2 + 1;
+      bodies[n.id()] = [p.x - h, p.y - h, p.x + h, p.y + h, n.id()];
+    });
+    var all = shown.filter(function (n) { return !n.hasClass("dim"); }) // a faded node is no obstacle
+      .map(function (n) { return bodies[n.id()]; });
+    function hits(r, boxes, own) { // own: a node whose body its own label may touch
+      for (var i = 0; i < boxes.length; i++) {
+        var t = boxes[i];
+        if ((own === undefined || t[4] !== own) && r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1]) return true;
+      }
+      return false;
+    }
+    shown.sort(function (a, b) {
       return first(b) - first(a) || b.data("imp") - a.data("imp") || b.degree() - a.degree();
     }).forEach(function (n) {
       var forced = first(n) === 2;
       if (!forced && (n.hasClass("dim") || (n.data("imp") === 1 && z < 1.1 && !n.hasClass("near")))) return;
-      var p = n.renderedPosition(), w = textWidth(n.data("name")) + 8, top = p.y + (n.data("hit") / 2) * z;
-      var r = [p.x - w / 2, top, p.x + w / 2, top + 18];
-      if (!forced) {
-        for (var i = 0; i < taken.length; i++) {
-          var t = taken[i];
-          if (r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1]) return;
+      if (!forced && hits(bodies[n.id()], taken)) return; // under a more important name: left unnamed
+      var p = n.renderedPosition(), w = textWidth(n.data("name")) + 8, h = drawn(n) * z / 2;
+      var sides = ["b", "t", "r", "l"], at = null;
+      function fits(r, obstacles) {
+        return r[0] >= 2 && r[1] >= 2 && r[2] <= W - 2 && r[3] <= H - 2 && !hits(r, taken) && !hits(r, obstacles, n.id());
+      }
+      for (var i = 0; i < sides.length && !at; i++) {
+        var r = labelBox(p, h, w, sides[i]);
+        if (fits(r, all)) at = [sides[i], r];
+      }
+      // The largest may cover a node not named yet, which is less important, drawn above it.
+      if (!at && (forced || n.data("imp") === 3)) {
+        for (var j = 0; j < sides.length && !at; j++) {
+          var r2 = labelBox(p, h, w, sides[j]);
+          if (fits(r2, named)) at = [sides[j], r2];
         }
       }
-      taken.push(r);
-      next[n.id()] = true;
+      if (!at && forced) at = ["b", labelBox(p, h, w, "b")];
+      if (!at) return;
+      taken.push(at[1]);
+      named.push(bodies[n.id()]);
+      next[n.id()] = at[0];
+      order[n.id()] = 1000 - k++; // the more important, the higher: a name is never under a later node
     });
-    labelled = next;
-    cy.style().update();
+    cy.batch(function () {
+      cy.nodes().forEach(function (n) {
+        var at = next[n.id()], lab = at ? n.data("name") : "", zi = order[n.id()] || 0;
+        if (n.data("lab") !== lab || n.data("side") !== (at || "b") || n.data("z") !== zi) {
+          n.data({ lab: lab, side: at || "b", z: zi });
+        }
+      });
+    });
+    if (z !== styledZoom) { styledZoom = z; cy.style().update(); } // the sizes that follow the zoom
   }
 
   function styles() {
@@ -145,11 +192,22 @@
       { selector: "node", style: {
         "width": "data(hit)", "height": "data(hit)", "shape": "ellipse", "background-opacity": 0, "border-width": 0,
         "background-image": "data(img)", "background-fit": "none", "background-width": "24px", "background-height": "24px",
-        "background-clip": "none", "bounds-expansion": 4, "label": label, "font-size": fixed(12), "color": colours.ink,
-        "font-family": "system-ui, sans-serif", "text-valign": "bottom", "text-margin-y": fixed(2),
+        "background-clip": "none", "bounds-expansion": 4, "label": "data(lab)", "font-size": fixed(12), "color": colours.ink,
+        "font-family": "system-ui, sans-serif",
+        "text-valign": function (ele) { var s = side(ele); return s === "b" ? "bottom" : s === "t" ? "top" : "center"; },
+        "text-halign": function (ele) { var s = side(ele); return s === "r" ? "right" : s === "l" ? "left" : "center"; },
+        "text-margin-y": function (ele) {
+          var s = side(ele), m = gap(ele) + 2 / ele.cy().zoom();
+          return s === "b" ? m : s === "t" ? -m : 0;
+        },
+        "text-margin-x": function (ele) {
+          var s = side(ele), m = gap(ele) + 4 / ele.cy().zoom();
+          return s === "r" ? m : s === "l" ? -m : 0;
+        },
         "text-background-color": colours.paper, "text-background-opacity": 1, "text-background-padding": fixed(2),
         "text-background-shape": "roundrectangle", "overlay-opacity": 0, "underlay-color": colours.ink,
         "underlay-opacity": 0, "underlay-padding": 5, "underlay-shape": "ellipse",
+        "z-index": "data(z)", // named nodes above the rest, the more important higher
       } },
       { selector: "node[ha]", style: { // a ring's labels point outwards (phones), long names on two lines
         "text-halign": "data(ha)", "text-valign": "data(va)", "text-wrap": "wrap",
@@ -158,18 +216,23 @@
         "text-margin-x": function (ele) { var h = ele.data("ha"); return (h === "right" ? 5 : h === "left" ? -5 : 0) / ele.cy().zoom(); },
         "text-margin-y": function (ele) { var v = ele.data("va"); return (v === "top" ? -3 : v === "bottom" ? 3 : 0) / ele.cy().zoom(); },
       } },
-      { selector: "node.hover, node.on, node.near", style: { "z-index": 9 } },
-      { selector: "node.on", style: { "underlay-opacity": 0.12, "font-weight": 600 } },
+      { selector: "node.near", style: { "z-index": 1500 } }, // a chosen node's neighbours above the dimmed rest
+      { selector: "node.hover, node.on", style: { "z-index": 2000 } },
+      // The halo marks the chosen node. Not a bolder name: a weight drawn the first time can come out
+      // blank while the font loads, and Cytoscape keeps the blank.
+      { selector: "node.on", style: { "underlay-opacity": 0.16 } },
       { selector: "edge", style: {
         "width": 1, "line-color": colours.muted, "curve-style": "straight", "overlay-opacity": 0, "font-size": fixed(11),
         "font-family": "system-ui, sans-serif", "color": colours.ink, "text-background-color": colours.paper,
         "text-background-opacity": 1, "text-background-padding": fixed(2), "text-rotation": "autorotate",
       } },
       { selector: "edge.fact", style: { "width": 1.5, "line-color": colours.series } },
+      { selector: "edge", style: { "opacity": 0.45 } }, // quiet until a node is hovered or chosen
+      { selector: "edge.hover, edge.on, edge.near, edge.lit", style: { "opacity": 1 } },
       { selector: "edge.past", style: { "line-style": "dashed" } },
-      { selector: "edge.disputed", style: { "line-color": colours.rose, "label": "!", "color": colours.rose, "font-weight": 700 } },
-      { selector: "edge.fact.hover, edge.fact.on, edge.fact.near", style: { "label": "data(label)" } },
-      { selector: "edge.disputed.hover, edge.disputed.on, edge.disputed.near", style: { "label": "data(flag)" } },
+      { selector: "edge.disputed", style: { "line-color": colours.rose, "label": "!", "color": colours.rose } },
+      { selector: "edge.fact.hover, edge.fact.on", style: { "label": "data(label)" } }, // the panel lists the rest
+      { selector: "edge.disputed.hover, edge.disputed.on", style: { "label": "data(flag)" } },
       { selector: "edge.on", style: { "width": 2.5 } },
       { selector: ".dim", style: { "opacity": 0.14 } },
       { selector: ".off", style: { "display": "none" } },
@@ -187,7 +250,7 @@
   function nodeElement(n, data) {
     var imp = n.importance || 1;
     return { group: "nodes", data: {
-      id: n.id, name: n.name, kind: kindOf(n), note: n.note || "", imp: imp, facts: n.facts || 0,
+      id: n.id, name: n.name, lab: "", side: "b", z: 0, kind: kindOf(n), note: n.note || "", imp: imp, facts: n.facts || 0,
       hit: HIT[imp], img: image(kindOf(n), imp, !!n.note, recent(n, data)), disputed: n.disputed || 0,
       changed: recent(n, data) ? 1 : 0, raw: n,
     }, classes: n.note ? "base" : "extra" };
@@ -216,11 +279,57 @@
     return { x: Math.cos(a) * r, y: Math.sin(a) * r };
   }
 
+  // A force-directed layout for a graph that comes without positions (Fruchterman and Reingold:
+  // repulsion k²/d between every pair, a light pull d²/k along links, each step at most a
+  // temperature that cools to nothing), with a pull to the centre so lone notes stay near. From
+  // the same start every time, so the same notes make the same map. Positions about [-1, 1].
+  var GRAVITY = 4, PULL = 0.25, STEP = 0.02, STEPS = 120;
+  function settle(nodes, edges) {
+    var n = nodes.length, x = new Float64Array(n), y = new Float64Array(n), at = {}, i, j;
+    nodes.forEach(function (node, i2) {
+      var p = typeof node.x === "number" ? { x: node.x, y: node.y } : seeded(node.id);
+      x[i2] = p.x; y[i2] = p.y; at[node.id] = i2;
+    });
+    var src = [], dst = [];
+    edges.forEach(function (e) {
+      var a = at[e.from], b = at[e.to];
+      if (a !== undefined && b !== undefined && a !== b) { src.push(a); dst.push(b); }
+    });
+    var k = 2 / Math.sqrt(n), k2 = k * k, t = 0.2, cool = t / (STEPS + 1);
+    var fx = new Float64Array(n), fy = new Float64Array(n);
+    for (var step = 0; step < STEPS; step++) {
+      fx.fill(0); fy.fill(0);
+      for (i = 0; i < n; i++) {
+        for (j = i + 1; j < n; j++) {
+          var dx = x[i] - x[j], dy = y[i] - y[j], d2 = dx * dx + dy * dy;
+          var f = k2 / (d2 < 1e-4 ? 1e-4 : d2);
+          fx[i] += dx * f; fy[i] += dy * f; fx[j] -= dx * f; fy[j] -= dy * f;
+        }
+      }
+      for (var e = 0; e < src.length; e++) {
+        var a = src[e], b = dst[e], ex = x[a] - x[b], ey = y[a] - y[b];
+        var g = PULL * Math.sqrt(ex * ex + ey * ey) / k;
+        fx[a] -= ex * g; fy[a] -= ey * g; fx[b] += ex * g; fy[b] += ey * g;
+      }
+      for (i = 0; i < n; i++) {
+        fx[i] -= GRAVITY * x[i]; fy[i] -= GRAVITY * y[i];
+        var len = Math.sqrt(fx[i] * fx[i] + fy[i] * fy[i]) || 1e-9, go = Math.min(t / len, STEP);
+        x[i] += fx[i] * go; y[i] += fy[i] * go;
+      }
+      t -= cool;
+    }
+    var out = {};
+    nodes.forEach(function (node, i2) { out[node.id] = { x: x[i2], y: y[i2] }; });
+    return out;
+  }
+
   function draw(data, focus) {
     var s = scale(), els = [], have = {};
+    var placed = data.nodes.filter(function (n) { return typeof n.x === "number"; }).length;
+    var laid = placed < data.nodes.length / 2 && data.nodes.length > 2 ? settle(data.nodes, data.edges) : null;
     data.nodes.forEach(function (n) {
       var el = nodeElement(n, data);
-      var p = typeof n.x === "number" ? { x: n.x, y: n.y } : seeded(n.id);
+      var p = laid ? laid[n.id] : typeof n.x === "number" ? { x: n.x, y: n.y } : seeded(n.id);
       el.position = { x: p.x * s, y: p.y * s };
       els.push(el);
       have[n.id] = true;
@@ -231,15 +340,8 @@
       container: canvas, elements: els, style: styles(), layout: { name: "preset" },
       minZoom: 0.2, maxZoom: 3, boxSelectionEnabled: false, autoungrabify: true, selectionType: "single",
     });
-    lastZoom = null;
-    var placed = data.nodes.filter(function (n) { return typeof n.x === "number"; }).length;
-    if (placed < data.nodes.length / 2 && data.nodes.length > 2) { // the core's own graph: laid out once
-      cy.layout({ name: "cose", animate: false, randomize: false, nodeRepulsion: function () { return 24000; },
-        idealEdgeLength: function () { return 80; }, nodeOverlap: 24, gravity: 0.4, componentSpacing: 60,
-        numIter: 1000, fit: true, padding: 30 }).run();
-    } else {
-      cy.fit(undefined, 24);
-    }
+    lastZoom = styledZoom = null;
+    cy.fit(undefined, 24);
     wire();
     applyHidden();
     if (focus) select(focus, false);
@@ -271,6 +373,7 @@
     if (cy) cy.destroy();
     cy = window.cytoscape({ container: canvas, elements: els, style: styles(), layout: { name: "preset" },
       userZoomingEnabled: false, userPanningEnabled: false, autoungrabify: true, boxSelectionEnabled: false });
+    lastZoom = styledZoom = null;
     wire();
     cy.zoom(1);
     cy.center(cy.getElementById(focus));
@@ -299,11 +402,10 @@
     var node = cy && cy.getElementById(id);
     if (!node || !node.length) return;
     selected = id;
+    // Centred at once, then named: the names are placed where they'll be seen, and a name changed
+    // mid-animation can come out blank (Cytoscape keeps the texture it drew while moving).
+    if (move !== false) cy.center(node);
     highlight(node);
-    if (move !== false) {
-      var options = { center: { eles: node }, duration: still.matches ? 0 : 150 };
-      if (still.matches) cy.center(node); else cy.animate(options);
-    }
     try { localStorage.setItem(memo, id); } catch (e) { /* private browsing */ }
     openPanel(id);
   }
@@ -575,16 +677,26 @@
     });
     cy.on("mouseover", "node", function (evt) {
       evt.target.addClass("hover");
+      evt.target.connectedEdges().addClass("lit");
       placeLabels();
       showTip(evt.target, evt.renderedPosition || evt.target.renderedPosition());
     });
-    cy.on("mouseout", "node", function (evt) { evt.target.removeClass("hover"); placeLabels(); hideTip(); });
+    cy.on("mouseout", "node", function (evt) {
+      evt.target.removeClass("hover");
+      evt.target.connectedEdges().removeClass("lit");
+      placeLabels();
+      hideTip();
+    });
     cy.on("mouseover", "edge", function (evt) { evt.target.addClass("hover"); });
     cy.on("mouseout", "edge", function (evt) { evt.target.removeClass("hover"); });
-    var pending = false;
+    var pending = false, settle = null;
     cy.on("viewport", function () {
       hideTip();
-      if (pending || cy.zoom() === lastZoom) return; // a pan moves every label alike
+      // A pan moves every name alike; once it stops, names that now fit are placed, and those pushed
+      // off the edge move in.
+      if (settle) window.clearTimeout(settle);
+      settle = window.setTimeout(function () { settle = null; placeLabels(); }, 150);
+      if (pending || cy.zoom() === lastZoom) return;
       pending = true;
       window.requestAnimationFrame(function () { pending = false; placeLabels(); });
     });
