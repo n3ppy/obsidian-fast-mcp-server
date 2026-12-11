@@ -904,7 +904,7 @@ def build_app(
             Script(src=asset("graph.js"), defer=True),
             id="graph", cls="graph-tab" if tab else None, data_vault=vault, data_graph=urls["graph"], data_panel=urls["panel"], data_find=urls["find"],
             data_note=f"{base()}/wikis/note/{quote(vault, safe='')}?path=", data_layer=layer.label if layer else "",
-            data_layer_key=layer.key if layer else "",
+            data_layer_key=layer.key if layer else "", data_layer_mark=layer.mark if layer else "",
             data_cyto=asset("vendor/cytoscape/cytoscape.min.js"),
         )
 

@@ -25,6 +25,7 @@
   };
   var layerName = root.getAttribute("data-layer") || "";
   var layerKey = root.getAttribute("data-layer-key") || "fact"; // the key's word for the app's lines
+  var markWord = root.getAttribute("data-layer-mark") || ""; // the key's word for the nodes the app rings
   var canvas = document.getElementById("graph-canvas");
   var panel = document.getElementById("graph-panel");
   var body = document.getElementById("graph-panel-body");
@@ -241,6 +242,9 @@
       // The halo marks the chosen node. Not a bolder name: a weight drawn the first time can come out
       // blank while the font loads, and Cytoscape keeps the blank.
       { selector: "node.on", style: { "underlay-opacity": 0.16 } },
+      // A node the app marks (``mark``, e.g. what Claude recalled): a ring of the app's colour.
+      { selector: "node[mark > 0]", style: { "underlay-color": colours.series, "underlay-opacity": 0.3,
+        "underlay-padding": 7 } },
       { selector: "edge", style: {
         "width": 1, "line-color": colours.muted, "curve-style": "straight", "overlay-opacity": 0, "font-size": fixed(11),
         "font-family": "system-ui, sans-serif", "color": colours.ink, "text-outline-color": colours.paper,
@@ -266,6 +270,7 @@
         "text-outline-width": 0, "z-index-compare": "manual", "z-index": 0, "events": "no",
       } },
       { selector: ".dim", style: { "opacity": 0.14 } },
+      { selector: "edge.faint", style: { "opacity": 0.03 } },
       { selector: ".off", style: { "display": "none" } },
     ];
   }
@@ -283,7 +288,7 @@
     return { group: "nodes", data: {
       id: n.id, name: n.name, lab: "", side: "b", z: 0, kind: kindOf(n), note: n.note || "", imp: imp, facts: n.facts || 0,
       hit: HIT[imp], img: image(kindOf(n), imp, !!n.note, recent(n, data)), disputed: n.disputed || 0,
-      changed: recent(n, data) ? 1 : 0, raw: n,
+      changed: recent(n, data) ? 1 : 0, mark: n.mark || 0, raw: n,
     }, classes: n.note ? "base" : "extra" };
   }
 
@@ -389,6 +394,7 @@
       var a = e.data.raw.area || "";
       if (a) any = true;
       (groups[a] = groups[a] || []).push(e);
+      if (e.data.mark) e.data.hub = 1; // a marked node is named too
     });
     Object.keys(groups).forEach(function (a) {
       groups[a].sort(function (x, y) { return y.data.imp - x.data.imp || y.data.facts - x.data.facts; })
@@ -470,7 +476,7 @@
 
   function clearMarks(keep) {
     if (!cy) return;
-    cy.elements().removeClass("dim on near");
+    cy.elements().removeClass("dim on near faint");
     if (!keep) placeLabels();
   }
 
@@ -677,9 +683,13 @@
     else if (f.indexOf("kind:") === 0) {
       var kinds = f.slice(5).split(",");
       hit = cy.nodes().filter(function (n) { return kinds.indexOf(n.data("kind")) >= 0; });
+    } else if (f.indexOf("nodes:") === 0 || f.indexOf("edges:") === 0) { // the app's own flags, by name
+      var field = f.slice(6), pick = function (x) { return !!(x.data("raw") || {})[field]; };
+      hit = f.charAt(0) === "n" ? things().filter(pick) : cy.edges().filter(pick);
     } else return;
     hit = hit.union(hit.connectedNodes ? hit.connectedNodes() : hit);
     cy.elements().not(hit).addClass("dim");
+    cy.edges().not(hit).addClass("faint"); // hundreds of dimmed lines still read as a knot: all but gone
     hit.addClass("near");
     placeLabels();
   }
@@ -694,7 +704,7 @@
       var part = item.filter ? el("button", (tiles ? "tile" : "link") + " gs-item") : el("span", (tiles ? "tile " : "") + "gs-item");
       if (item.filter) { part.type = "button"; part.setAttribute("data-filter", item.filter); }
       if (tiles) {
-        part.appendChild(el("span", "n", Number(item.n).toLocaleString()));
+        part.appendChild(el("span", "n", typeof item.n === "number" ? item.n.toLocaleString() : String(item.n)));
         part.appendChild(el("span", "l", item.head || item.label));
         if (item.head || item.detail) part.appendChild(el("span", "d", item.detail || item.label));
       } else {
@@ -732,8 +742,9 @@
       else { shape.setAttribute("cx", 8); shape.setAttribute("cy", 8); shape.setAttribute("r", what === "other" ? 2.5 : 5.5); }
       if (what === "project") shape.setAttribute("rx", 2);
       shape.setAttribute("fill", what === "other" ? "var(--fg)" : "var(--card)");
-      shape.setAttribute("stroke", what === "nonote" ? "var(--series, var(--s0))" : "var(--fg)");
-      shape.setAttribute("stroke-width", "1.3");
+      shape.setAttribute("stroke", what === "nonote" || what === "mark" ? "var(--series, var(--s0))" : "var(--fg)");
+      shape.setAttribute("stroke-width", what === "mark" ? "2.6" : "1.3");
+      if (what === "mark") { shape.setAttribute("fill", "none"); shape.setAttribute("stroke-opacity", ".45"); }
       if (what === "nonote") shape.setAttribute("stroke-dasharray", "2.5 2");
     }
     svg.appendChild(shape);
@@ -758,6 +769,7 @@
     if (types.past) items.push(["line-past", "past"]);
     if (types.disputed) items.push(["line-disputed", "disputed"]);
     if (types.nonote) items.push(["nonote", "no note yet"]);
+    if (markWord && data.nodes.some(function (n) { return n.mark; })) items.push(["mark", markWord]);
     items.forEach(function (it, i) {
       if (i) keyRow.appendChild(document.createTextNode(" \u00b7 "));
       var span = el("span", "k k-" + it[0]);

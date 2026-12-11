@@ -39,7 +39,8 @@ class GraphLayer:
     answers ``?id=`` with the selected node's panel (HTML, escaped by the app), and ``find``
     answers ``?q=`` with the filter's picks (JSON: ``[{"id", "name", "kind"}]``). ``key`` names
     the ``fact`` lines in the graph's key, e.g. the app's name ("fact" if empty). ``note`` is a
-    line under the counts (FT), shown with or without data, e.g. what a paid plan adds."""
+    line under the counts (FT), shown with or without data, e.g. what a paid plan adds. ``mark``
+    names, in the key, the nodes the app rings (those whose ``mark`` is above 0)."""
 
     data: str = ""
     panel: str = ""
@@ -47,6 +48,7 @@ class GraphLayer:
     label: str = ""
     key: str = ""
     note: Any = None
+    mark: str = ""
 
 
 @dataclass(frozen=True)
