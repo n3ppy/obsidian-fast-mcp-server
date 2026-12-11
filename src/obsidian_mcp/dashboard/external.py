@@ -73,3 +73,4 @@ class ExternalAuth:
     note_footer: Callable[[str, str], Any] = _nothing
     # The Wikis graph of a vault (by name): the app's layer and panel, or None for the core's own.
     graph: Callable[[str], GraphLayer | None] = _no_layer
+    graph_name: str = "Graph"  # what the app calls the graph: Wikis' Files | Graph switch and the page's title

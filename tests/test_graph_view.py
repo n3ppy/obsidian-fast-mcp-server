@@ -188,6 +188,10 @@ def test_an_embedding_app_adds_its_layer_and_panel_to_the_graph(world) -> None:
     assert "Your links" in page.text and "What Acme learned</label>" in page.text
     assert 'class="graph-note"' in page.text and 'href="/k"' in page.text
 
+    (named,) = run(browse(world, [("/dash/wikis?view=graph", "alice")], graph=layer, graph_name="Memory"))
+    assert 'href="/dash/wikis?view=graph" aria-current="page">Memory</a>' in named.text
+    assert "<title>Memory" in named.text and ">Graph</a>" not in named.text
+
     (free,) = run(browse(world, [("/dash/wikis?view=graph", "alice")],
                          graph=lambda vault: GraphLayer(note="Acme Pro adds what your notes say.")))
     assert 'data-graph="/dash/wikis/graph/notes"' in free.text and "Acme Pro adds what your notes say." in free.text

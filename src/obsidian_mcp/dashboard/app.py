@@ -798,10 +798,13 @@ def build_app(
             Summary(icon("vault"), Span(name, cls="nm"), Span(str(root["count"]), cls="count")), body, open=True,
         )))
 
+    def graph_name() -> str:
+        return external.graph_name if external is not None else "Graph"
+
     def views_switch(view: str) -> Any:
         """Files | Graph: links, so it works without JavaScript; the choice is kept in a cookie."""
         return Div(*(A(label, href=f"{base()}/wikis?view={name}", aria_current="page" if name == view else None)
-                     for name, label in (("files", "Files"), ("graph", "Graph"))),
+                     for name, label in (("files", "Files"), ("graph", graph_name()))),
                    cls="wiki-views", role="group", aria_label="Show")
 
     @app.get("/wikis")
@@ -813,7 +816,7 @@ def build_app(
         states = {name: review_state(name) for name in vaults}
         top = (NotStr(ICONS), done_strip(done, session, rv, redo), review_bar(session, states, f"{base()}/wikis"))
         if view == "graph":
-            response = shell("Graph", "Wikis", session, *top, graph_section(vaults), Div(id="modal"),
+            response = shell(graph_name(), "Wikis", session, *top, graph_section(vaults), Div(id="modal"),
                              Script(src=asset("dash.js"), defer=True))
         else:
             trees = [vault_tree(name, vault) for name, vault in vaults.items()]
