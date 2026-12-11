@@ -133,6 +133,7 @@ def test_names_and_quotes_are_text_in_the_graph_view(world) -> None:
     assert HOSTILE in {n["name"] for n in data.json()["nodes"]}
     script = (assets.STATIC / "graph.js").read_text(encoding="utf-8")
     assert "innerHTML" not in script.replace("body.innerHTML = html; // escaped by the server", "")
+    assert "prefers-reduced-motion: reduce" in script  # a click's zoom is instant for those who ask
 
 
 def test_the_graph_view_has_its_own_url_and_is_remembered(world) -> None:

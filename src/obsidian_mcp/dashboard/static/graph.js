@@ -10,6 +10,10 @@
 //   circle, with the panel below.
 // - Keys: Esc closes the panel, then clears the selection. The panel's list works without
 //   the canvas.
+// - Quiet by default: a few names per area are labelled, the rest as you hover, click or zoom in,
+//   each on a halo of the page's colour, never a box. Nodes that carry an area (an app's topic
+//   areas) are drawn on a soft disc with the area's name. A click centres the node and zooms in on
+//   its neighbours, never out.
 (function () {
   "use strict";
 
@@ -71,7 +75,7 @@
     function v(name, fallback) { return (cs.getPropertyValue(name) || "").trim() || fallback; }
     return {
       paper: v("--paper", "") || v("--card", "#ffffff"), ink: v("--ink", "") || v("--fg", "#0e0e10"),
-      muted: v("--muted", "#6b6b76"), line: v("--line", "#e8e8e0"),
+      muted: v("--muted", "#6b6b76"), line: v("--line", "#e8e8e0"), soft: v("--soft", "#f3f3ee"),
       series: v("--series", "") || v("--s0", "#5b3df5"), rose: v("--rose", "") || v("--err", "#b3263b"),
     };
   }
@@ -128,11 +132,18 @@
     }
     return widths[name];
   }
-  function first(n) { return n.hasClass("on") || n.hasClass("hover") || n.hasClass("lab") ? 2 : n.hasClass("near") ? 1 : 0; }
+  function first(n) {
+    return n.hasClass("on") || n.hasClass("hover") || n.hasClass("lab") ? 2 : n.hasClass("near") || n.hasClass("hnear") ? 1 : 0;
+  }
+  // Names shown without asking: an area's few most important (hub), the rest once zoomed in.
+  function quiet(n, z) {
+    return !n.hasClass("near") && !n.hasClass("hnear") && !n.data("hub") && z < (n.data("imp") === 1 ? 2 : 1.5);
+  }
+  function things() { return cy.nodes().not(".hull"); }
   function placeLabels() {
     if (!cy) return;
     var z = cy.zoom(), W = cy.width(), H = cy.height(), taken = [], named = [], next = {}, order = {}, k = 0;
-    var shown = cy.nodes().filter(function (n) { return !n.hasClass("off"); });
+    var shown = things().filter(function (n) { return !n.hasClass("off"); });
     lastZoom = z;
     var bodies = {}; // each node as drawn
     shown.forEach(function (n) {
@@ -152,7 +163,7 @@
       return first(b) - first(a) || b.data("imp") - a.data("imp") || b.degree() - a.degree();
     }).forEach(function (n) {
       var forced = first(n) === 2;
-      if (!forced && (n.hasClass("dim") || (n.data("imp") === 1 && z < 1.1 && !n.hasClass("near")))) return;
+      if (!forced && (n.hasClass("dim") || quiet(n, z))) return;
       if (!forced && hits(bodies[n.id()], taken)) return; // under a more important name: left unnamed
       var p = n.renderedPosition(), w = textWidth(n.data("name")) + 8, h = drawn(n) * z / 2;
       var sides = ["b", "t", "r", "l"], at = null;
@@ -178,7 +189,7 @@
       order[n.id()] = 1000 - k++; // the more important, the higher: a name is never under a later node
     });
     cy.batch(function () {
-      cy.nodes().forEach(function (n) {
+      things().forEach(function (n) {
         var at = next[n.id()], lab = at ? n.data("name") : "", zi = order[n.id()] || 0;
         if (n.data("lab") !== lab || n.data("side") !== (at || "b") || n.data("z") !== zi) {
           n.data({ lab: lab, side: at || "b", z: zi });
@@ -205,10 +216,14 @@
           var s = side(ele), m = gap(ele) + 4 / ele.cy().zoom();
           return s === "r" ? m : s === "l" ? -m : 0;
         },
-        "text-background-color": colours.paper, "text-background-opacity": 1, "text-background-padding": fixed(2),
-        "text-background-shape": "roundrectangle", "overlay-opacity": 0, "underlay-color": colours.ink,
+        // A halo of the page's colour behind each name, not a box: the name reads over lines and
+        // nodes without hiding them.
+        "text-outline-color": colours.paper, "text-outline-width": fixed(3), "text-outline-opacity": 0.9,
+        "overlay-opacity": 0, "underlay-color": colours.ink,
         "underlay-opacity": 0, "underlay-padding": 5, "underlay-shape": "ellipse",
-        "z-index": "data(z)", // named nodes above the rest, the more important higher
+        // areas' discs under the lines, the lines under the nodes; named nodes above the rest, the
+        // more important higher
+        "z-index-compare": "manual", "z-index": function (ele) { return (ele.data("z") || 0) + 2; },
       } },
       { selector: "node[ha]", style: { // a ring's labels point outwards (phones), long names on two lines
         "text-halign": "data(ha)", "text-valign": "data(va)", "text-wrap": "wrap",
@@ -224,17 +239,28 @@
       { selector: "node.on", style: { "underlay-opacity": 0.16 } },
       { selector: "edge", style: {
         "width": 1, "line-color": colours.muted, "curve-style": "straight", "overlay-opacity": 0, "font-size": fixed(11),
-        "font-family": "system-ui, sans-serif", "color": colours.ink, "text-background-color": colours.paper,
-        "text-background-opacity": 1, "text-background-padding": fixed(2), "text-rotation": "autorotate",
+        "font-family": "system-ui, sans-serif", "color": colours.ink, "text-outline-color": colours.paper,
+        "text-outline-width": fixed(3), "text-outline-opacity": 0.9, "text-rotation": "autorotate",
+        "z-index-compare": "manual", "z-index": 1,
       } },
       { selector: "edge.fact", style: { "width": 1.5, "line-color": colours.series } },
       { selector: "edge", style: { "opacity": 0.45 } }, // quiet until a node is hovered or chosen
+      { selector: "edge.fact", style: { "opacity": 0.3 } },
+      { selector: "edge.link", style: { "opacity": 0.18 } }, // your links quieter than what the app learned
+      { selector: "edge.across", style: { "opacity": 0.06 } }, // between two areas: faint until an end is hovered or chosen
       { selector: "edge.hover, edge.on, edge.near, edge.lit", style: { "opacity": 1 } },
       { selector: "edge.past", style: { "line-style": "dashed" } },
       { selector: "edge.disputed", style: { "line-color": colours.rose, "label": "!", "color": colours.rose } },
       { selector: "edge.fact.hover, edge.fact.on", style: { "label": "data(label)" } }, // the panel lists the rest
       { selector: "edge.disputed.hover, edge.disputed.on", style: { "label": "data(flag)" } },
       { selector: "edge.on", style: { "width": 2.5 } },
+      { selector: "node.hull", style: { // an area: a soft disc under its nodes, its name inside the top
+        "shape": "ellipse", "width": "data(w)", "height": "data(w)", "background-color": colours.soft,
+        "background-opacity": 1, "background-image": "none", "border-width": 1, "border-color": colours.line,
+        "label": "data(name)", "text-valign": "top", "text-halign": "center", "text-margin-x": 0,
+        "text-margin-y": fixed(-4), "text-transform": "uppercase", "font-size": fixed(11), "color": colours.muted,
+        "text-outline-width": 0, "z-index-compare": "manual", "z-index": 0, "events": "no",
+      } },
       { selector: ".dim", style: { "opacity": 0.14 } },
       { selector: ".off", style: { "display": "none" } },
     ];
@@ -336,6 +362,9 @@
       have[n.id] = true;
     });
     data.edges.forEach(function (e) { if (have[e.from] && have[e.to]) els.push(edgeElement(e)); });
+    markHubs(els);
+    markAcross(els);
+    els = areaDiscs(els).concat(els); // drawn first, so under the rest
     if (cy) cy.destroy();
     cy = window.cytoscape({
       container: canvas, elements: els, style: styles(), layout: { name: "preset" },
@@ -346,6 +375,57 @@
     wire();
     applyHidden();
     if (focus) select(focus, false);
+  }
+
+  // The names labelled before anything is hovered, clicked or zoomed: in each area its two most
+  // important, four of those in none; with no areas at all, the ten most important.
+  function markHubs(els) {
+    var nodes = els.filter(function (e) { return e.group === "nodes"; }), groups = {}, any = false;
+    nodes.forEach(function (e) {
+      var a = e.data.raw.area || "";
+      if (a) any = true;
+      (groups[a] = groups[a] || []).push(e);
+    });
+    Object.keys(groups).forEach(function (a) {
+      groups[a].sort(function (x, y) { return y.data.imp - x.data.imp || y.data.facts - x.data.facts; })
+        .slice(0, !any ? 10 : a ? 2 : 4).forEach(function (e) { e.data.hub = 1; });
+    });
+  }
+
+  // A line between two areas is all but hidden until one of its ends is hovered or chosen: the
+  // areas read as areas, not as one knot.
+  function markAcross(els) {
+    var area = {};
+    els.forEach(function (e) { if (e.group === "nodes") area[e.data.id] = e.data.raw.area || ""; });
+    els.forEach(function (e) {
+      if (e.group !== "edges") return;
+      var a = area[e.data.source], b = area[e.data.target];
+      if (a && b && a !== b) e.classes += " across";
+    });
+  }
+
+  // A soft disc under each area with three or more nodes drawn, its name inside the top: around
+  // its centre, out to all but its farthest few.
+  function areaDiscs(els) {
+    var groups = {}, out = [];
+    els.forEach(function (e) {
+      var a = e.group === "nodes" && e.data.raw && e.data.raw.area;
+      if (a) (groups[a] = groups[a] || []).push(e.position);
+    });
+    Object.keys(groups).sort().forEach(function (a) {
+      var ps = groups[a];
+      if (ps.length < 3) return;
+      var cx = 0, cy0 = 0;
+      ps.forEach(function (p) { cx += p.x; cy0 += p.y; });
+      cx /= ps.length; cy0 /= ps.length;
+      var ds = ps.map(function (p) { return Math.sqrt((p.x - cx) * (p.x - cx) + (p.y - cy0) * (p.y - cy0)); })
+        .sort(function (x, y) { return x - y; });
+      var r = ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.9))] + 30;
+      out.push({ group: "nodes", data: { id: "area\u0001" + a, name: a, w: 2 * r, z: 0, raw: {}, kind: "hull", imp: 1, hit: 0, img: "none",
+        lab: "", side: "b" }, classes: "hull",
+        position: { x: cx, y: cy0 }, selectable: false, grabbable: false });
+    });
+    return out;
   }
 
   function drawPhone(data, focus) { // the focus and its neighbours in a circle
@@ -405,10 +485,25 @@
     selected = id;
     // Centred at once, then named: the names are placed where they'll be seen, and a name changed
     // mid-animation can come out blank (Cytoscape keeps the texture it drew while moving).
-    if (move !== false) cy.center(node);
+    if (move === "zoom") zoomTo(node);
+    else if (move !== false) cy.center(node);
     highlight(node);
     try { localStorage.setItem(memo, id); } catch (e) { /* private browsing */ }
     openPanel(id);
+  }
+
+  // A click centres the node and zooms in until its neighbours fill the view, at most to 1.6 and
+  // never out; at once for anyone who asks for less motion. Names are placed when it lands.
+  var moving = false, still = window.matchMedia("(prefers-reduced-motion: reduce)");
+  function zoomTo(node) {
+    var bb = node.closedNeighborhood().nodes().boundingBox(), W = cy.width(), H = cy.height();
+    var z = Math.min(cy.maxZoom(), Math.max(cy.zoom(), Math.min(1.6, W / (bb.w + 240), H / (bb.h + 160))));
+    var p = node.position(), pan = { x: W / 2 - p.x * z, y: H / 2 - p.y * z };
+    cy.stop();
+    if (still.matches) { cy.viewport({ zoom: z, pan: pan }); return; }
+    moving = true;
+    cy.animate({ zoom: z, pan: pan }, { duration: 380, easing: "ease-in-out-cubic",
+      complete: function () { moving = false; placeLabels(); } });
   }
 
   function clearSelection() {
@@ -500,7 +595,7 @@
     head.appendChild(el("h3", "", "Most connected"));
     body.appendChild(head);
     var ul = el("ul", "plain gp-list");
-    cy.nodes().sort(function (a, b) { return b.data("imp") - a.data("imp") || b.degree() - a.degree(); })
+    things().sort(function (a, b) { return b.data("imp") - a.data("imp") || b.degree() - a.degree(); })
       .slice(0, 40).forEach(function (n) {
         var li = el("li"), b = el("button", "link", n.data("name"));
         b.type = "button";
@@ -669,7 +764,7 @@
   function wire() {
     cy.on("tap", "node", function (evt) {
       if (phone.matches) { focus(evt.target.id()); return; }
-      select(evt.target.id(), false);
+      select(evt.target.id(), "zoom");
     });
     cy.on("dbltap", "node", function (evt) { if (!phone.matches) expand(evt.target.id(), false); });
     cy.on("tap", "edge", function (evt) { edgePanel(evt.target); });
@@ -678,12 +773,14 @@
     });
     cy.on("mouseover", "node", function (evt) {
       evt.target.addClass("hover");
+      evt.target.neighborhood("node").addClass("hnear");
       evt.target.connectedEdges().addClass("lit");
       placeLabels();
       showTip(evt.target, evt.renderedPosition || evt.target.renderedPosition());
     });
     cy.on("mouseout", "node", function (evt) {
       evt.target.removeClass("hover");
+      evt.target.neighborhood("node").removeClass("hnear");
       evt.target.connectedEdges().removeClass("lit");
       placeLabels();
       hideTip();
@@ -693,6 +790,7 @@
     var pending = false, settle = null;
     cy.on("viewport", function () {
       hideTip();
+      if (moving) return; // a click's zoom: named once it lands
       // A pan moves every name alike; once it stops, names that now fit are placed, and those pushed
       // off the edge move in.
       if (settle) window.clearTimeout(settle);
@@ -813,7 +911,7 @@
       images = {};
       if (!cy) return;
       cy.style(styles());
-      cy.nodes().forEach(function (n) {
+      things().forEach(function (n) {
         var raw = n.data("raw");
         n.data("img", image(n.data("kind"), n.data("imp"), !!raw.note, !!n.data("changed")));
       });
