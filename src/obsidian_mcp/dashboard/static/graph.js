@@ -150,6 +150,10 @@
       var p = n.renderedPosition(), h = drawn(n) * z / 2 + 1;
       bodies[n.id()] = [p.x - h, p.y - h, p.x + h, p.y + h, n.id()];
     });
+    cy.nodes(".hull").forEach(function (a) { // each area's name, above its disc, is taken first
+      var p = a.renderedPosition(), top = p.y - a.data("w") * z / 2, w = textWidth(a.data("name").toUpperCase()) / 2 + 4;
+      taken.push([p.x - w, top - 18, p.x + w, top + 2]);
+    });
     var all = shown.filter(function (n) { return !n.hasClass("dim"); }) // a faded node is no obstacle
       .map(function (n) { return bodies[n.id()]; });
     function hits(r, boxes, own) { // own: a node whose body its own label may touch
