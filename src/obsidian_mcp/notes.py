@@ -23,15 +23,16 @@ class SearchHit:
 
 
 def list_notes(subdir: str | None = None) -> list[str]:
-    base = resolve_inside_vault(subdir) if subdir else vault_root()
+    root = vault_root()  # resolved once: a note's path is resolved alone, not the vault's again
+    base = resolve_inside_vault(subdir) if subdir else root
     if not base.is_dir():
         raise VaultError(f"Not a directory: {base}")
     out: set[str] = set()
     for p in base.rglob("*.md"):
-        if any(part.startswith(".") for part in p.relative_to(vault_root()).parts):
+        if any(part.startswith(".") for part in p.relative_to(root).parts):
             continue
         try:
-            out.add(relative_to_vault(p))
+            out.add(str(p.resolve().relative_to(root)))
         except ValueError:
             continue  # a symlink to somewhere outside the vault: never listed, so never read
     return sorted(out)
