@@ -243,6 +243,11 @@ ul.plain { list-style:none; padding:0; margin:8px 0 0; } ul.plain li { padding:3
 }
 .bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; margin:0 0 14px; }
 .bar h2 { margin:0; }
+.wiki-views { display:inline-flex; margin-right:auto; padding:2px; border:1px solid var(--line); border-radius:10px;
+  background:var(--soft); }
+.wiki-views a { padding:4px 11px; border-radius:8px; font-size:13px; font-weight:600; color:var(--muted); }
+.wiki-views a:hover { color:var(--fg); text-decoration:none; }
+.wiki-views a[aria-current="page"] { background:var(--card); color:var(--fg); box-shadow:0 1px 2px rgba(14,14,16,.1); }
 details.health { margin-top:16px; } details.health > p, details.health > details { margin:8px 0 0 12px; }
 input.filter { flex:1; min-width:180px; max-width:320px; }
 .tree, ul.results { font-size:14px; }

@@ -29,19 +29,20 @@ from zoneinfo import ZoneInfo
 
 import httpx2 as httpx
 from fasthtml.common import (
-    A, Article, B, Beforeware, Body, Button, Code, Details, Dialog, Div, FastHTML, Form, H1, H2, Head, Html, Input,
-    Label, Li, Link, NotStr, Option, P, Script, Section, Select, Small, Span, Summary, Table, Tbody, Td, Th, Thead,
-    Tr, Ul, to_xml,
+    H3, H4, A, Article, Aside, B, Beforeware, Body, Button, Code, Details, Dialog, Div, FastHTML, Form, H1, H2, Head,
+    Html, Input, Label, Li, Link, NotStr, Option, P, Script, Section, Select, Small, Span, Summary, Table, Tbody, Td,
+    Th, Thead, Tr, Ul, to_xml,
 )
 from starlette.requests import Request
-from starlette.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from .. import __version__, gitstats, links, review, sync, workspace
 from ..activity import ActivityLog, Event, ScopedLog
 from ..config import Settings
 from ..render import render_note
-from ..vault import VaultError, configured_vaults, use_vault
+from ..vault import VaultError, configured_vaults, use_vault, vault_root
 from . import assets, charts, marked, stats, viewer
+from .graph import NoteGraph
 from .changes import STATUS_WORDS, diff_view, folder_tints, tint, who
 from .external import ExternalAuth
 from .ui import (
@@ -797,29 +798,147 @@ def build_app(
             Summary(icon("vault"), Span(name, cls="nm"), Span(str(root["count"]), cls="count")), body, open=True,
         )))
 
+    def views_switch(view: str) -> Any:
+        """Files | Graph: links, so it works without JavaScript; the choice is kept in a cookie."""
+        return Div(*(A(label, href=f"{base()}/wikis?view={name}", aria_current="page" if name == view else None)
+                     for name, label in (("files", "Files"), ("graph", "Graph"))),
+                   cls="wiki-views", role="group", aria_label="Show")
+
     @app.get("/wikis")
-    def wikis(session, done: str = "", redo: str = "", rv: str = "") -> Any:
+    def wikis(session, req: Request, done: str = "", redo: str = "", rv: str = "", view: str = "") -> Any:
+        picked = view if view in WIKI_VIEWS else None
+        view = picked or (req.cookies.get(WIKI_VIEW_COOKIE) if req.cookies.get(WIKI_VIEW_COOKIE) in WIKI_VIEWS
+                          else "files")
         vaults = in_scope()
-        trees = [vault_tree(name, vault) for name, vault in vaults.items()]
-        total = sum(stats.tree(v)["count"] for v in vaults.values())
-        search = Input(
-            type="search", name="q", placeholder="Filter files…", aria_label="Filter files", autocomplete="off",
-            hx_get=f"{base()}/wikis/search", hx_trigger="input changed delay:250ms, search",
-            hx_target="#tree", hx_swap="innerHTML", cls="filter",
-        )
         states = {name: review_state(name) for name in vaults}
-        return shell(
-            "Wikis", "Wikis", session,
-            NotStr(ICONS),
-            done_strip(done, session, rv, redo),
-            review_bar(session, states, f"{base()}/wikis"),
-            Section(
-                Div(H2("Wikis", Small(plural(total, "file"))), search, cls="bar"),
-                Div(*trees, cls="tree", id="tree") if trees else empty(f"No {one} yet."),
-            ),
-            Div(id="modal"),
-            Script(src=asset("dash.js"), defer=True),
+        top = (NotStr(ICONS), done_strip(done, session, rv, redo), review_bar(session, states, f"{base()}/wikis"))
+        if view == "graph":
+            response = shell("Graph", "Wikis", session, *top, graph_section(vaults), Div(id="modal"),
+                             Script(src=asset("dash.js"), defer=True))
+        else:
+            trees = [vault_tree(name, vault) for name, vault in vaults.items()]
+            total = sum(stats.tree(v)["count"] for v in vaults.values())
+            search = Input(
+                type="search", name="q", placeholder="Filter files…", aria_label="Filter files", autocomplete="off",
+                hx_get=f"{base()}/wikis/search", hx_trigger="input changed delay:250ms, search",
+                hx_target="#tree", hx_swap="innerHTML", cls="filter",
+            )
+            response = shell(
+                "Wikis", "Wikis", session, *top,
+                Section(
+                    Div(H2("Wikis", Small(plural(total, "file"))), views_switch("files"), search, cls="bar"),
+                    Div(*trees, cls="tree", id="tree") if trees else empty(f"No {one} yet."),
+                ),
+                Div(id="modal"),
+                Script(src=asset("dash.js"), defer=True),
+            )
+        if picked:
+            response.set_cookie(WIKI_VIEW_COOKIE, picked, max_age=365 * 24 * 3600, path=base(), samesite="lax",
+                                httponly=True, secure=req.url.scheme == "https")
+        return response
+
+    # -- the graph: a knowledge base's notes and wikilinks (graph.py), or an app's richer layer --
+
+    def graph_urls(vault: str) -> dict[str, str]:
+        at = f"{base()}/wikis/graph/{quote(vault, safe='')}"
+        return {"graph": at, "panel": f"{at}/panel", "find": f"{at}/find"}
+
+    def graph_section(vaults: dict[str, Any]) -> Any:
+        bar = [H2("Wikis"), views_switch("graph")]
+        if len(vaults) != 1:
+            choose = [Li(A(name, href=f"{base()}/focus?{query(vault=name, next=f'{base()}/wikis?view=graph')}"))
+                      for name in vaults]
+            return Section(Div(*bar, cls="bar"), P(
+                f"The graph shows one {one} at a time. Pick one:" if choose else f"No {one} yet.", cls="muted"),
+                Ul(*choose, cls="plain graph-choose") if choose else "")
+        vault = next(iter(vaults))
+        layer = external.graph(vault) if external is not None else None
+        urls = graph_urls(vault)
+        if layer is not None and layer.data:
+            urls = {"graph": layer.data, "panel": layer.panel or urls["panel"], "find": layer.find or urls["find"]}
+        find = Div(Input(type="search", id="graph-find", placeholder="Find in the graph…",
+                         aria_label="Find in the graph", autocomplete="off", cls="filter"),
+                   Ul(id="graph-picks", cls="graph-picks", hidden=True, aria_live="polite"), cls="graph-find")
+        toggles = Div(
+            Label(Input(type="checkbox", checked=True, data_layer_toggle="base"), "Your links"),
+            Label(Input(type="checkbox", checked=True, data_layer_toggle="extra"), layer.label if layer else ""),
+            id="graph-toggles", cls="graph-toggles", hidden=True,
+        ) if layer is not None and layer.label else Div(id="graph-toggles", hidden=True)
+        return Section(
+            Link(rel="stylesheet", href=asset("graph.css")),
+            Div(*bar, find, cls="bar"),
+            Div(Div(Div(id="graph-summary", cls="graph-summary", aria_live="polite"),
+                    Button("Back to the overview", type="button", data_reset="1", cls="link graph-reset"),
+                    cls="graph-keyrow"),
+                P(layer.note, cls="graph-note") if layer is not None and layer.note is not None else "",
+                Div(Div(id="graph-key", cls="graph-key"), toggles, cls="graph-keyrow"),
+                cls="graph-top"),
+            Div(Div(Div(id="graph-canvas", cls="graph-canvas", role="img",
+                        aria_label=f"The graph of {vault}. The list beside it has the same notes."),
+                    P(id="graph-more", cls="graph-more"), cls="graph-stage"),
+                Aside(Div(id="graph-panel-body"), id="graph-panel", cls="graph-panel", aria_label="Selected"),
+                cls="graph-body"),
+            Script(src=asset("graph.js"), defer=True),
+            id="graph", data_vault=vault, data_graph=urls["graph"], data_panel=urls["panel"], data_find=urls["find"],
+            data_note=f"{base()}/wikis/note/{quote(vault, safe='')}?path=", data_layer=layer.label if layer else "",
+            data_cyto=asset("vendor/cytoscape/cytoscape.min.js"),
         )
+
+    graphs: dict[str, tuple[float, NoteGraph]] = {}  # a vault's folder -> (when built, its graph)
+
+    def note_graph(vault: str) -> NoteGraph | None:
+        """The vault's graph, rebuilt at most every GRAPH_SECONDS: a panel opens without
+        reading every note again. Keyed by folder, since two accounts' vaults can share a name."""
+        if vault not in _vaults():
+            return None
+        with use_vault(vault):
+            root, now = str(vault_root()), time.monotonic()
+            for stale in [k for k, (at, _) in graphs.items() if now - at > GRAPH_SECONDS]:
+                graphs.pop(stale, None)
+            found = graphs.get(root)
+            if found is None:
+                found = graphs[root] = (now, NoteGraph(links.VaultIndex()))
+            return found[1]
+
+    @app.get("/wikis/graph/{vault}")
+    def wiki_graph(vault: str, focus: str = "", near: str = "") -> Response:
+        """The graph's JSON: the most connected notes, or ``focus`` and its neighbours."""
+        found = note_graph(vault)
+        if found is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return JSONResponse(found.view(focus or None, near=_bounded(near, 30, 1, 60)))
+
+    @app.get("/wikis/graph/{vault}/find")
+    def wiki_graph_find(vault: str, q: str = "") -> Response:
+        found = note_graph(vault)
+        if found is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return JSONResponse(found.find(q[:100]))
+
+    @app.get("/wikis/graph/{vault}/panel")
+    def wiki_graph_panel(vault: str, id: str = "") -> Any:  # noqa: A002 - the query's name
+        """A note's panel: its links and backlinks, and Open note. Names are text, never HTML."""
+        found = note_graph(vault)
+        if found is None or id not in found.place:
+            return Response("There's no such note in the graph.", status_code=404, media_type="text/plain")
+
+        def items(paths: list[str]) -> Any:
+            return Ul(*(Li(Button(found.node(p)["name"], type="button", data_focus=p, cls="link")) for p in paths),
+                      cls="gp-list")
+
+        out, into = found.out.get(id, []), found.into.get(id, [])
+        node = found.node(id)
+        folder = id.rsplit("/", 1)[0] if "/" in id else ""
+        return HTMLResponse(to_xml(Div(
+            Div(H3(node["name"]), Button("\u00d7", type="button", data_close="1", aria_label="Close", cls="gp-close"),
+                cls="gp-head"),
+            Div(Span("Note" + (f" \u00b7 {folder}" if folder else ""), cls="gp-kind"),
+                A("Open note \u2192", href=note_url(vault, id), cls="go"), cls="gp-sub"),
+            Div(Button("Show connections", type="button", data_expand=id, cls="link"), cls="gp-actions"),
+            H4("Links to", Small(str(len(out)))) if out else "", items(out) if out else "",
+            H4("Linked from", Small(str(len(into)))) if into else "", items(into) if into else "",
+            P("No links to or from other notes yet.", cls="muted small") if not out and not into else "",
+        )))
 
     @app.get("/wikis/dir/{vault}")
     def wiki_dir(session, vault: str, path: str = "") -> Any:
@@ -1804,6 +1923,9 @@ LAZY_TREE_ENTRIES = 1500  # above this, folders load their contents when opened
 
 # What a review action's redirect says (?done=...).
 VIEW_COOKIE = "kx_view"  # a changed note opens as Read or Changes: the last one chosen
+WIKI_VIEW_COOKIE = "kx_wikis"  # Wikis opens as Files or Graph: the last one chosen
+WIKI_VIEWS = ("files", "graph")
+GRAPH_SECONDS = 20  # how long a vault's graph is reused before its notes are read again
 GROUP_GAP = 600  # seconds: Claude's changes this close together came from one conversation, most likely
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -1862,6 +1984,13 @@ def _client_label(client_id: str) -> str:
     if client_id == "static-token":
         return "Static token (Claude Code)"
     return "MCP client"
+
+
+def _bounded(text: str, default: int, low: int, high: int) -> int:
+    try:
+        return max(low, min(high, int(text)))
+    except ValueError:
+        return default
 
 
 def _vaults() -> dict[str, Any]:
