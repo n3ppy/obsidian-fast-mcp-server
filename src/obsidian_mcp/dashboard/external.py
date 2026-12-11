@@ -26,6 +26,27 @@ def _nothing(vault: str, path: str) -> Any:
     return None
 
 
+def _no_layer(vault: str) -> None:
+    return None
+
+
+@dataclass(frozen=True)
+class GraphLayer:
+    """What an embedding app adds to the Wikis graph of one vault. Every URL is the app's own
+    and must answer only for that vault's owner. With ``data``, the app's graph replaces the
+    core's notes-and-links graph: the same JSON (``graph.py``), plus edges of type ``fact``
+    and nodes without a note, which the second toggle (``label``) shows and hides. ``panel``
+    answers ``?id=`` with the selected node's panel (HTML, escaped by the app), and ``find``
+    answers ``?q=`` with the filter's picks (JSON: ``[{"id", "name", "kind"}]``). ``note`` is a
+    line under the counts (FT), shown with or without data, e.g. what a paid plan adds."""
+
+    data: str = ""
+    panel: str = ""
+    find: str = ""
+    label: str = ""
+    note: Any = None
+
+
 @dataclass(frozen=True)
 class ExternalAuth:
     user: Callable[[], str | None]  # label of the person signed in, or None
@@ -48,3 +69,5 @@ class ExternalAuth:
     # vault's name and the note's path, and returns FT components or None.
     note_actions: Callable[[str, str], Any] = _nothing
     note_footer: Callable[[str, str], Any] = _nothing
+    # The Wikis graph of a vault (by name): the app's layer and panel, or None for the core's own.
+    graph: Callable[[str], GraphLayer | None] = _no_layer

@@ -19,10 +19,10 @@ from starlette.routing import Mount
 
 from ..activity import ActivityLog
 from ..config import Settings
-from .external import ExternalAuth
+from .external import ExternalAuth, GraphLayer
 from .ui import BASE
 
-__all__ = ["BASE", "ExternalAuth", "http_middleware", "install", "session_secret"]
+__all__ = ["BASE", "ExternalAuth", "GraphLayer", "http_middleware", "install", "session_secret"]
 
 
 def session_secret(settings: Settings) -> str:
