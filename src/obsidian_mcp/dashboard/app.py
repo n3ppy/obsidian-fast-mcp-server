@@ -801,6 +801,10 @@ def build_app(
     def graph_name() -> str:
         return external.graph_name if external is not None else "Graph"
 
+    def graph_tab() -> str:
+        """The graph's own tab's label, if the app gives it one; then Wikis is files only."""
+        return external.graph_tab if external is not None else ""
+
     def views_switch(view: str) -> Any:
         """Files | Graph: links, so it works without JavaScript; the choice is kept in a cookie."""
         return Div(*(A(label, href=f"{base()}/wikis?view={name}", aria_current="page" if name == view else None)
@@ -809,13 +813,17 @@ def build_app(
 
     @app.get("/wikis")
     def wikis(session, req: Request, done: str = "", redo: str = "", rv: str = "", view: str = "") -> Any:
+        if graph_tab():
+            if view == "graph":
+                return RedirectResponse(f"{base()}/graph", status_code=303)
+            view = "files"
         picked = view if view in WIKI_VIEWS else None
         view = picked or (req.cookies.get(WIKI_VIEW_COOKIE) if req.cookies.get(WIKI_VIEW_COOKIE) in WIKI_VIEWS
                           else "files")
         vaults = in_scope()
         states = {name: review_state(name) for name in vaults}
         top = (NotStr(ICONS), done_strip(done, session, rv, redo), review_bar(session, states, f"{base()}/wikis"))
-        if view == "graph":
+        if view == "graph" and not graph_tab():
             response = shell(graph_name(), "Wikis", session, *top, graph_section(vaults), Div(id="modal"),
                              Script(src=asset("dash.js"), defer=True))
         else:
@@ -829,16 +837,26 @@ def build_app(
             response = shell(
                 "Wikis", "Wikis", session, *top,
                 Section(
-                    Div(H2("Wikis", Small(plural(total, "file"))), views_switch("files"), search, cls="bar"),
+                    Div(H2("Wikis", Small(plural(total, "file"))), "" if graph_tab() else views_switch("files"),
+                        search, cls="bar"),
                     Div(*trees, cls="tree", id="tree") if trees else empty(f"No {one} yet."),
                 ),
                 Div(id="modal"),
                 Script(src=asset("dash.js"), defer=True),
             )
-        if picked:
+        if picked and not graph_tab():
             response.set_cookie(WIKI_VIEW_COOKIE, picked, max_age=365 * 24 * 3600, path=base(), samesite="lax",
                                 httponly=True, secure=req.url.scheme == "https")
         return response
+
+    @app.get("/graph")
+    def graph_page(session) -> Any:
+        """The graph as its own tab, when the app gives it one; otherwise Wikis' graph view."""
+        label = graph_tab()
+        if not label:
+            return RedirectResponse(f"{base()}/wikis?view=graph", status_code=303)
+        return shell(label, label, session, NotStr(ICONS), graph_section(in_scope()), Div(id="modal"),
+                     Script(src=asset("dash.js"), defer=True))
 
     # -- the graph: a knowledge base's notes and wikilinks (graph.py), or an app's richer layer --
 
@@ -847,9 +865,11 @@ def build_app(
         return {"graph": at, "panel": f"{at}/panel", "find": f"{at}/find"}
 
     def graph_section(vaults: dict[str, Any]) -> Any:
-        bar = [H2("Wikis"), views_switch("graph")]
+        tab = graph_tab()
+        bar = [H2(tab)] if tab else [H2("Wikis"), views_switch("graph")]
+        here = f"{base()}/graph" if tab else f"{base()}/wikis?view=graph"
         if len(vaults) != 1:
-            choose = [Li(A(name, href=f"{base()}/focus?{query(vault=name, next=f'{base()}/wikis?view=graph')}"))
+            choose = [Li(A(name, href=f"{base()}/focus?{query(vault=name, next=here)}"))
                       for name in vaults]
             return Section(Div(*bar, cls="bar"), P(
                 f"The graph shows one {one} at a time. Pick one:" if choose else f"No {one} yet.", cls="muted"),
@@ -882,7 +902,7 @@ def build_app(
                 Aside(Div(id="graph-panel-body"), id="graph-panel", cls="graph-panel", aria_label="Selected"),
                 cls="graph-body"),
             Script(src=asset("graph.js"), defer=True),
-            id="graph", data_vault=vault, data_graph=urls["graph"], data_panel=urls["panel"], data_find=urls["find"],
+            id="graph", cls="graph-tab" if tab else None, data_vault=vault, data_graph=urls["graph"], data_panel=urls["panel"], data_find=urls["find"],
             data_note=f"{base()}/wikis/note/{quote(vault, safe='')}?path=", data_layer=layer.label if layer else "",
             data_layer_key=layer.key if layer else "",
             data_cyto=asset("vendor/cytoscape/cytoscape.min.js"),

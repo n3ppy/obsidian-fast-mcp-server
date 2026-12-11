@@ -74,3 +74,7 @@ class ExternalAuth:
     # The Wikis graph of a vault (by name): the app's layer and panel, or None for the core's own.
     graph: Callable[[str], GraphLayer | None] = _no_layer
     graph_name: str = "Graph"  # what the app calls the graph: Wikis' Files | Graph switch and the page's title
+    # The graph as its own tab instead of a view of Wikis: the tab's label, which the app lists in
+    # ``tabs`` with the path "/graph". Wikis then lists files only, and the graph's counts are
+    # drawn as tiles, the figures the app most wants seen (``summary`` items' ``head``, ``detail``).
+    graph_tab: str = ""

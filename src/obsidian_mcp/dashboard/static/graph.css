@@ -7,6 +7,13 @@
 .graph-summary button.link { padding:0; font:inherit; color:inherit; text-decoration:underline;
   text-decoration-color:var(--line); text-underline-offset:3px; }
 .graph-summary button.link:hover { text-decoration-color:currentColor; }
+/* on the graph's own tab: the counts as the dashboard's tiles, a filter's tile a button */
+.graph-tab .graph-summary.tiles { display:grid; gap:12px; margin:0 0 6px; color:inherit; }
+.graph-tab .graph-summary.tiles + .graph-reset { margin-left:auto; }
+.graph-tab .graph-keyrow:has(.tiles) { flex-direction:column; align-items:stretch; }
+button.tile.gs-item { font:inherit; text-align:left; color:inherit; cursor:pointer; }
+button.tile.gs-item:hover { border-color:var(--fg-soft, var(--fg)); }
+button.tile.gs-item[aria-pressed="true"] { border-color:var(--accent, var(--fg)); }
 .graph-note { margin:0; color:var(--muted); font-size:13px; }
 .graph-keyrow { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 16px; }
 .graph-key { color:var(--muted); font-size:13px; }

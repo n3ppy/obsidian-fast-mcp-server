@@ -200,6 +200,26 @@ def test_an_embedding_app_adds_its_layer_and_panel_to_the_graph(world) -> None:
     assert toggles and "hidden" in toggles.group(0) and "Your links" not in free.text
 
 
+def test_an_embedding_app_can_give_the_graph_its_own_tab(world) -> None:
+    def layer(vault: str) -> GraphLayer:
+        return GraphLayer(data=f"/app/graph?kb={vault}", label="What Acme learned")
+
+    tabs = {"tabs": lambda: (("Memory", "/graph"),), "graph": layer, "graph_tab": "Memory"}
+    page, wikis, moved, theirs = run(browse(world, [("/dash/graph", "alice"), ("/dash/wikis", "alice"),
+                                                    ("/dash/wikis?view=graph", "alice"), ("/dash/graph", "bob")],
+                                            **tabs))
+    assert page.status_code == 200 and 'class="graph-tab"' in page.text
+    assert 'data-graph="/app/graph?kb=notes"' in page.text
+    assert '<a href="/dash/graph" class="on">Memory</a>' in page.text and "<title>Memory" in page.text
+    assert wikis.status_code == 200 and 'id="tree"' in wikis.text and "view=graph" not in wikis.text  # files only
+    assert moved.status_code == 303 and moved.headers["location"] == "/dash/graph"
+    assert theirs.status_code == 200 and "Ben Ito" not in theirs.text and "Tern" not in theirs.text  # their own
+    (plain,) = run(browse(world, [("/dash/graph", "alice")]))  # no tab: the graph is Wikis' view
+    assert plain.status_code == 303 and plain.headers["location"] == "/dash/wikis?view=graph"
+    script = (assets.STATIC / "graph.js").read_text(encoding="utf-8")
+    assert 'classList.contains("graph-tab")' in script  # the counts drawn as tiles there
+
+
 def test_note_graph_keeps_to_the_most_connected_and_finds_by_name() -> None:
     from obsidian_mcp.links import Link, ParsedNote
 

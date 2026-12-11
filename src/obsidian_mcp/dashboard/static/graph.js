@@ -684,14 +684,24 @@
     placeLabels();
   }
 
+  // The counts: a line ("412 notes · 3 orphans"), or on the graph's own tab a row of tiles, each
+  // a heading, the figure and a line under it. A count with a filter is a button that applies it.
+  var tiles = root.classList.contains("graph-tab");
   function renderSummary(data) {
     summary.textContent = "";
+    summary.classList.toggle("tiles", tiles && (data.summary || []).length > 0);
     (data.summary || []).forEach(function (item, i) {
-      if (i) summary.appendChild(document.createTextNode(" · "));
-      var part = item.filter ? el("button", "link gs-item") : el("span", "gs-item");
+      var part = item.filter ? el("button", (tiles ? "tile" : "link") + " gs-item") : el("span", (tiles ? "tile " : "") + "gs-item");
       if (item.filter) { part.type = "button"; part.setAttribute("data-filter", item.filter); }
-      part.appendChild(el("b", "", String(item.n)));
-      part.appendChild(document.createTextNode(" " + item.label));
+      if (tiles) {
+        part.appendChild(el("span", "n", Number(item.n).toLocaleString()));
+        part.appendChild(el("span", "l", item.head || item.label));
+        if (item.head || item.detail) part.appendChild(el("span", "d", item.detail || item.label));
+      } else {
+        if (i) summary.appendChild(document.createTextNode(" · "));
+        part.appendChild(el("b", "", String(item.n)));
+        part.appendChild(document.createTextNode(" " + item.label));
+      }
       summary.appendChild(part);
     });
     if (data.message && !(data.nodes || []).length) {
