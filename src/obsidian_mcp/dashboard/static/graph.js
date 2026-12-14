@@ -10,6 +10,8 @@
 //   name pulls its neighbours along. Never on its own for anyone who asks for less motion.
 // - Every node is a plain circle, sized by importance: its kind is in the tooltip and the panel.
 //   Lines run to the circle's edge.
+// - Zooming in shows more, like a telescope: with an app that places every name on its map
+//   (``sky``), less important names come in where you zoom, never more than LOD on screen.
 // - Under 760px there's no full canvas: the focused node and up to 12 neighbours in a
 //   circle, with the panel below.
 // - Keys: Esc closes the panel, then clears the selection. The panel's list works without
@@ -361,6 +363,8 @@
 
   function draw(data, focus) {
     var s = scale(), els = [], have = {};
+    drawScale = s;
+    forgetZoom();
     var placed = data.nodes.filter(function (n) { return typeof n.x === "number"; }).length;
     var laid = placed < data.nodes.length / 2 && data.nodes.length > 2 ? settle(data.nodes, data.edges) : null;
     data.nodes.forEach(function (n) {
@@ -369,6 +373,7 @@
       el.position = { x: p.x * s, y: p.y * s };
       els.push(el);
       have[n.id] = true;
+      base[n.id] = true;
     });
     data.edges.forEach(function (e) { if (have[e.from] && have[e.to]) els.push(edgeElement(e)); });
     markHubs(els);
@@ -387,6 +392,7 @@
     cy.fit(undefined, 24);
     placeLabels();
     if (focus) select(focus, false);
+    askSky(data);
   }
 
   // The names labelled before anything is hovered, clicked or zoomed: in each area its two most
@@ -425,12 +431,38 @@
     Object.keys(groups).sort().forEach(function (a) {
       var ps = groups[a];
       if (ps.length < 3) return;
-      var d = disc(ps);
-      out.push({ group: "nodes", data: { id: "area\u0001" + a, name: a, w: d.w, z: 0, raw: {}, kind: "hull", imp: 1, hit: 0, img: "none",
-        lab: "", side: "b" }, classes: "hull",
-        position: { x: d.x, y: d.y }, selectable: false, grabbable: false });
+      out.push(discElement(a, disc(ps)));
     });
     return out;
+  }
+
+  function discElement(a, d) {
+    return { group: "nodes", data: { id: "area\u0001" + a, name: a, w: d.w, z: 0, raw: {}, kind: "hull", imp: 1, hit: 0,
+      img: "none", lab: "", side: "b" }, classes: "hull", position: { x: d.x, y: d.y }, selectable: false, grabbable: false };
+  }
+
+  // Each area's disc around its names shown, as they move or as the zoom brings more in: an area
+  // with under three names shown has none, and one the zoom fills gets one.
+  function refreshDiscs() {
+    if (!cy) return;
+    var groups = {};
+    things().forEach(function (n) {
+      var a = (n.data("raw") || {}).area;
+      if (a && !n.hasClass("off")) (groups[a] = groups[a] || []).push(n.position());
+    });
+    cy.batch(function () {
+      Object.keys(groups).forEach(function (a) {
+        if (groups[a].length >= 3 && !cy.getElementById("area\u0001" + a).length) cy.add(discElement(a, disc(groups[a])));
+      });
+      cy.nodes(".hull").forEach(function (h) {
+        var ps = groups[h.data("name")];
+        if (!ps || ps.length < 3) { h.addClass("off"); return; }
+        var d = disc(ps);
+        h.removeClass("off");
+        h.position({ x: d.x, y: d.y });
+        if (Math.abs(h.data("w") - d.w) > 0.5) h.data("w", d.w);
+      });
+    });
   }
 
   // -- physics ------------------------------------------------------------------------------------
@@ -444,12 +476,48 @@
   // In the map's units, where a node is SIZE across: room is the least gap between two circles, spread
   // an area's radius per square root of its names, gap between two areas' discs.
   var FORCE = { room: 7, charge: -30, reach: 200, link: 30, across: 0.02, pull: 0.2, spread: 15, gap: 100 };
-  var sim = null, simNodes = [], simAt = {}, dragged = null, labelled = 0, squeeze = 1;
+  var sim = null, simNodes = [], simAt = {}, dragged = null, labelled = 0, squeeze = 1, centres = {};
   var physicsUrls = (root.getAttribute("data-physics") || "").split(/\s+/).filter(Boolean);
   function physical() { return !!(window.d3 && window.d3.forceSimulation) && !phone.matches; }
   function stopPhysics() {
     if (sim) sim.stop();
     sim = null; simNodes = []; simAt = {}; dragged = null;
+  }
+  function home(o) { return centres[o.area] || o; } // a name in an area with no centre stays where it is
+
+  // The springs between the names simulated: weaker for well-linked names, and between two areas.
+  function springs() {
+    var degree = {}, links = [];
+    cy.edges().forEach(function (e) {
+      var a = simAt[e.data("source")], b = simAt[e.data("target")];
+      if (!a || !b || a === b || e.hasClass("off")) return;
+      degree[a.id] = (degree[a.id] || 0) + 1;
+      degree[b.id] = (degree[b.id] || 0) + 1;
+      links.push({ source: a, target: b, across: a.area !== b.area });
+    });
+    links.forEach(function (l) {
+      l.strength = (l.across ? FORCE.across : 1) / Math.min(degree[l.source.id], degree[l.target.id]);
+    });
+    return links;
+  }
+
+  // The names drawn and shown, simulated from where they are, without starting the forces: for
+  // names the zoom added or took away. Those already simulated keep their speed.
+  function resim() {
+    if (!sim) return;
+    var next = [], at = {};
+    things().forEach(function (n) {
+      if (n.hasClass("off")) return;
+      var o = simAt[n.id()], p = n.position();
+      if (!o) o = { id: n.id(), x: p.x, y: p.y, area: (n.data("raw") || {}).area || "", r: drawn(n) / 2 };
+      o.ele = n;
+      next.push(o);
+      at[o.id] = o;
+    });
+    simNodes = next;
+    simAt = at;
+    sim.nodes(simNodes);
+    sim.force("link").links(springs());
   }
 
   // Each area's centre: its names' middle, and the middle for names in no area; then all of them
@@ -481,40 +549,35 @@
   function startPhysics(fresh) {
     stopPhysics();
     if (!cy || !physical()) return;
-    var d3 = window.d3, degree = {}, links = [];
+    var d3 = window.d3;
     simNodes = things().filter(function (n) { return !n.hasClass("off"); }).map(function (n) {
       var p = n.position(), o = { id: n.id(), x: p.x, y: p.y, area: (n.data("raw") || {}).area || "", r: drawn(n) / 2, ele: n };
       simAt[o.id] = o;
       return o;
     });
     if (!simNodes.length) return;
-    var found = areaCentres(simNodes), centre = found.at;
+    var found = areaCentres(simNodes);
+    centres = found.at;
     if (fresh) { // the server's map as a whole, drawn in (or out) to the names shown
       squeeze = found.f;
       simNodes.forEach(function (o) { o.x *= found.f; o.y *= found.f; });
     }
-    cy.edges().forEach(function (e) {
-      var a = simAt[e.data("source")], b = simAt[e.data("target")];
-      if (!a || !b || a === b || e.hasClass("off")) return;
-      degree[a.id] = (degree[a.id] || 0) + 1;
-      degree[b.id] = (degree[b.id] || 0) + 1;
-      links.push({ source: a, target: b, across: a.area !== b.area });
-    });
     sim = d3.forceSimulation(simNodes).stop()
-      .force("link", d3.forceLink(links).distance(function (l) { return FORCE.link + l.source.r + l.target.r; })
-        .strength(function (l) { return (l.across ? FORCE.across : 1) / Math.min(degree[l.source.id], degree[l.target.id]); }))
+      .force("link", d3.forceLink(springs()).distance(function (l) { return FORCE.link + l.source.r + l.target.r; })
+        .strength(function (l) { return l.strength; }))
       .force("charge", d3.forceManyBody().strength(FORCE.charge).distanceMax(FORCE.reach))
       .force("collide", d3.forceCollide(function (o) { return o.r + FORCE.room / 2; }).iterations(2))
-      .force("x", d3.forceX(function (o) { return centre[o.area].x; }).strength(FORCE.pull))
-      .force("y", d3.forceY(function (o) { return centre[o.area].y; }).strength(FORCE.pull))
+      .force("x", d3.forceX(function (o) { return home(o).x; }).strength(FORCE.pull))
+      .force("y", d3.forceY(function (o) { return home(o).y; }).strength(FORCE.pull))
       .on("tick", function () { paint(false); })
-      .on("end", function () { paint(true); });
+      .on("end", function () { paint(true); placeAgain(); });
     if (fresh || still.matches) { // settled out of sight (tick() draws nothing), then shown
       sim.alpha(fresh ? 1 : 0.4);
       var until = still.matches ? sim.alphaMin() : 0.04;
       while (sim.alpha() > until) sim.tick();
       paint(true);
       if (!still.matches) sim.restart(); // the last of it, live
+      else placeAgain();
     } else {
       sim.alpha(0.4).restart();
     }
@@ -524,21 +587,10 @@
   // a few times a second while they move, and when they stop.
   function paint(done) {
     if (!cy || !simNodes.length) return;
-    var groups = {};
     cy.batch(function () {
-      simNodes.forEach(function (o) {
-        if (o !== dragged) o.ele.position({ x: o.x, y: o.y });
-        if (o.area) (groups[o.area] = groups[o.area] || []).push(o);
-      });
-      cy.nodes(".hull").forEach(function (h) { // an area with under three names shown has no disc
-        var ps = groups[h.data("name")];
-        if (!ps || ps.length < 3) { h.addClass("off"); return; }
-        var d = disc(ps);
-        h.removeClass("off");
-        h.position({ x: d.x, y: d.y });
-        if (Math.abs(h.data("w") - d.w) > 0.5) h.data("w", d.w);
-      });
+      simNodes.forEach(function (o) { if (o !== dragged) o.ele.position({ x: o.x, y: o.y }); });
     });
+    refreshDiscs();
     var now = Date.now();
     if (done || now - labelled > 300) { labelled = now; placeLabels(); }
   }
@@ -560,6 +612,208 @@
       dragged = null;
       sim.alphaTarget(0);
     });
+  }
+
+  // -- the sky: more names as the map is zoomed in ------------------------------------------------
+  // The default view draws the most important names. An app that places every name on its map says
+  // how many (``sky``), and the rest come after: each where the server put it, moved as the physics
+  // moved the drawn names nearest it in its area. Each follows the drawn name nearest it while the
+  // map moves, is placed again when it comes to rest, and is nudged clear of the rest when drawn.
+  // Zoomed in, the most important names in view are drawn, never more than LOD on screen with those
+  // always there: like a telescope, less important names come in where you look and go as you zoom
+  // out. The default view's names stay, and so do those asked for (a search, "Show connections", a
+  // click). A name comes in where it belongs, and nothing else moves.
+  var LOD = 150;
+  var sky = null, base = {}, kept = {}, zoomed = {}, drawScale = 1;
+
+  function forgetZoom() { // a new map: only the default view's names, nothing marked, and the sky to place again
+    marked = null;
+    base = {};
+    kept = {};
+    zoomed = {};
+    if (sky) sky.placed = false;
+  }
+  function placeAgain() { if (sky && sky.placed) placeSky(); } // the map came to rest
+
+  function askSky(data) {
+    if (!(data.sky > data.nodes.length) || phone.matches) return;
+    var ready = sky ? Promise.resolve(sky) : get(withQuery(urls.graph, { sky: 1 }), "json").then(function (d) {
+      if (!d.nodes || !d.nodes.length) return null;
+      sky = { order: [], at: {}, around: {}, total: d.total || d.nodes.length, placed: false };
+      d.nodes.forEach(function (n, i) { sky.order.push(n.id); sky.at[n.id] = { n: n, rank: i, x: 0, y: 0 }; });
+      (d.edges || []).forEach(function (e) {
+        (sky.around[e.from] = sky.around[e.from] || []).push(e);
+        (sky.around[e.to] = sky.around[e.to] || []).push(e);
+      });
+      return sky;
+    });
+    ready.then(function (got) { if (got && cy) placeSky(); })
+      .catch(function () { /* drawn without: the filter still finds the rest */ });
+  }
+
+  function nearest(pool, x, y, k) { // the k in pool nearest (x, y), nearest first
+    var best = [];
+    pool.forEach(function (r) {
+      var dx = r.qx - x, dy = r.qy - y, d2 = dx * dx + dy * dy;
+      if (best.length === k && d2 >= best[k - 1].d2) return;
+      best.push({ r: r, d2: d2 });
+      best.sort(function (a, b) { return a.d2 - b.d2; });
+      if (best.length > k) best.pop();
+    });
+    return best;
+  }
+
+  function placeSky() {
+    if (!cy || !sky || phone.matches) return;
+    var f = drawScale * squeeze, refs = [], byArea = {};
+    things().forEach(function (n) { // each name shown: where the server put it, and how far the physics moved it
+      var raw = n.data("raw") || {};
+      if (typeof raw.x !== "number" || n.hasClass("off")) return;
+      var p = n.position(), r = { id: n.id(), qx: raw.x * f, qy: raw.y * f, area: raw.area || "" };
+      r.dx = p.x - r.qx;
+      r.dy = p.y - r.qy;
+      refs.push(r);
+      (byArea[r.area] = byArea[r.area] || []).push(r);
+    });
+    if (!refs.length) return;
+    sky.order.forEach(function (id) {
+      var o = sky.at[id], n = o.n;
+      o.anchor = null;
+      if (cy.getElementById(id).length) return; // drawn: where the physics has it
+      var qx = n.x * f, qy = n.y * f, near = nearest(byArea[n.area || ""] || refs, qx, qy, 3), wx = 0, wy = 0, ws = 0;
+      near.forEach(function (b) { var w = 1 / (b.d2 + 1); wx += b.r.dx * w; wy += b.r.dy * w; ws += w; });
+      o.x = qx + (ws ? wx / ws : 0);
+      o.y = qy + (ws ? wy / ws : 0);
+      if (near.length) o.anchor = near[0].r.id;
+      anchorNow(o);
+    });
+    sky.placed = true;
+    if (!lod()) renderMore(overview);
+  }
+
+  // Names about to be drawn, apart from each other and from the names in view, each as near its
+  // spot as it can be; those drawn stay where they are.
+  function nudge(spots) {
+    var d3 = window.d3, ext = cy.extent(), m = 60, bodies = [];
+    things().forEach(function (n) {
+      var p = n.position();
+      if (n.hasClass("off") || p.x < ext.x1 - m || p.x > ext.x2 + m || p.y < ext.y1 - m || p.y > ext.y2 + m) return;
+      bodies.push({ x: p.x, y: p.y, fx: p.x, fy: p.y, tx: p.x, ty: p.y, r: drawn(n) / 2 });
+    });
+    var loose = spots.map(function (s) { return { x: s.x, y: s.y, tx: s.x, ty: s.y, r: s.r, s: s }; });
+    var spread = d3.forceSimulation(bodies.concat(loose)).stop().alphaDecay(0.15)
+      .force("collide", d3.forceCollide(function (b) { return b.r + FORCE.room / 2; }).iterations(2))
+      .force("x", d3.forceX(function (b) { return b.tx; }).strength(0.3))
+      .force("y", d3.forceY(function (b) { return b.ty; }).strength(0.3));
+    for (var i = 0; i < 30; i++) spread.tick();
+    loose.forEach(function (b) { b.s.x = b.x; b.s.y = b.y; });
+  }
+
+  // A name not drawn follows the drawn name it was placed by, if that one is dragged.
+  function anchorNow(o) {
+    var a = o.anchor ? cy.getElementById(o.anchor) : null;
+    if (a && a.length) { var p = a.position(); o.ax = p.x; o.ay = p.y; } else o.anchor = null;
+  }
+  function where(o) {
+    var a = o.anchor ? cy.getElementById(o.anchor) : null;
+    if (!a || !a.length) return { x: o.x, y: o.y };
+    var p = a.position();
+    return { x: o.x + p.x - o.ax, y: o.y + p.y - o.ay };
+  }
+
+  // Names from the sky drawn, with their lines to names already drawn; faded in, unless less motion
+  // is asked for or something is chosen (it would fade in bright, then dim).
+  function addFromSky(ids) {
+    var els = [], lines = {}, have = {};
+    ids.forEach(function (id) { have[id] = true; });
+    function there(id) { return have[id] || cy.getElementById(id).length > 0; }
+    var spots = ids.map(function (id) {
+      var o = sky.at[id], at = where(o);
+      return { x: at.x, y: at.y, r: SIZE[o.n.importance || 1] / 2 };
+    });
+    if (physical()) nudge(spots);
+    ids.forEach(function (id, i) {
+      var o = sky.at[id], el = nodeElement(o.n, overview);
+      el.position = { x: spots[i].x, y: spots[i].y };
+      els.push(el);
+      (sky.around[id] || []).forEach(function (e) {
+        var k = edgeId(e);
+        if (!lines[k] && there(e.from) && there(e.to) && !cy.getElementById(k).length) lines[k] = edgeElement(e);
+      });
+    });
+    var fresh = cy.add(els.concat(Object.keys(lines).map(function (k) { return lines[k]; })));
+    if (still.matches || marked) return;
+    fresh.nodes().forEach(function (n) {
+      n.style("opacity", 0);
+      n.animate({ style: { opacity: 1 }, duration: 320, complete: function () { n.removeStyle("opacity"); } });
+    });
+  }
+
+  function drawnChanged() { // names added or taken away: hidden as their layer is, simulated, in their discs
+    markHidden();
+    resim();
+    refreshDiscs();
+  }
+
+  function bring(ids) { // names drawn to stay: a search, "Show connections", a click
+    var add = [];
+    ids.forEach(function (id) {
+      var here = cy.getElementById(id).length > 0;
+      if (!here && !sky.at[id]) return;
+      kept[id] = true;
+      delete zoomed[id];
+      if (!here) add.push(id);
+    });
+    if (add.length) addFromSky(add);
+    drawnChanged();
+    renderMore(overview);
+  }
+
+  // The names the zoom shows: in view (and a little beyond), the chosen name's neighbours first, then
+  // the most important, until there are LOD on screen with those always drawn. True if it changed
+  // what's drawn (and placed the names).
+  function lod() {
+    if (!cy || !sky || !sky.placed || phone.matches) return false;
+    var ext = cy.extent(), mx = ext.w * 0.05, my = ext.h * 0.05;
+    function inView(p) { return p.x > ext.x1 - mx && p.x < ext.x2 + mx && p.y > ext.y1 - my && p.y < ext.y2 + my; }
+    var room = LOD, want = {}, first = {}, i;
+    things().forEach(function (n) {
+      if ((base[n.id()] || kept[n.id()]) && !n.hasClass("off") && inView(n.position())) room--;
+    });
+    var chosen = selected && cy.getElementById(selected).hasClass("on") ? selected : null;
+    ((chosen && sky.around[chosen]) || []).forEach(function (e) { first[e.from === chosen ? e.to : e.from] = 1; });
+    var order = Object.keys(first).length ? sky.order.filter(function (id) { return first[id]; })
+      .concat(sky.order.filter(function (id) { return !first[id]; })) : sky.order;
+    for (i = 0; i < order.length && room > 0; i++) {
+      var id = order[i], o = sky.at[id];
+      if (base[id] || kept[id] || (hidden.extra && !o.n.note)) continue;
+      var node = zoomed[id] ? cy.getElementById(id) : null;
+      if (!inView(node && node.length ? node.position() : where(o))) continue;
+      want[id] = true;
+      room--;
+    }
+    var gone = cy.collection(), add = [];
+    Object.keys(zoomed).forEach(function (id) {
+      if (want[id]) return;
+      var node = cy.getElementById(id), o = sky.at[id];
+      if (node.length) { // remembered where it is now, for when it comes back
+        var p = node.position();
+        o.x = p.x;
+        o.y = p.y;
+        anchorNow(o);
+        gone = gone.union(node);
+      }
+      delete zoomed[id];
+    });
+    Object.keys(want).forEach(function (id) { if (!zoomed[id]) { zoomed[id] = true; add.push(id); } });
+    if (!gone.length && !add.length) return false;
+    if (gone.length) cy.remove(gone);
+    if (add.length) addFromSky(add);
+    drawnChanged();
+    if (marked) marked();
+    else placeLabels();
+    renderMore(overview);
+    return true;
   }
 
   function drawPhone(data, focus) { // the focus and its neighbours in a circle
@@ -599,7 +853,11 @@
 
   // -- selection, focus, expand -------------------------------------------------------------
 
+  // What's marked (a chosen node, a line or a tile's filter), as a way to mark it again: names the
+  // zoom brings in are dimmed or lit as the rest are.
+  var marked = null;
   function clearMarks(keep) {
+    marked = null;
     if (!cy) return;
     cy.elements().removeClass("dim on near faint");
     if (!keep) placeLabels();
@@ -607,16 +865,18 @@
 
   function highlight(node) {
     clearMarks(true);
-    var hood = node.closedNeighborhood();
+    var hood = node.closedNeighborhood(), id = node.id();
     cy.elements().not(hood).addClass("dim");
     hood.addClass("near");
     node.addClass("on");
+    marked = function () { var again = cy.getElementById(id); if (again.length) highlight(again); };
     placeLabels();
   }
 
   function select(id, move) {
     var node = cy && cy.getElementById(id);
     if (!node || !node.length) return;
+    if (zoomed[id]) { kept[id] = true; delete zoomed[id]; } // shown by the zoom, now chosen: it stays
     selected = id;
     // Centred at once, then named: the names are placed where they'll be seen, and a name changed
     // mid-animation can come out blank (Cytoscape keeps the texture it drew while moving).
@@ -638,7 +898,7 @@
     if (still.matches) { cy.viewport({ zoom: z, pan: pan }); return; }
     moving = true;
     cy.animate({ zoom: z, pan: pan }, { duration: 380, easing: "ease-in-out-cubic",
-      complete: function () { moving = false; placeLabels(); } });
+      complete: function () { moving = false; viewChanged(); } });
   }
 
   function clearSelection() {
@@ -678,14 +938,20 @@
     return isNaN(d) ? iso : d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
   }
 
-  function edgePanel(edge) {
-    var e = edge.data("raw"), from = cy.getElementById(e.from), to = cy.getElementById(e.to);
-    selected = null;
+  function markLine(edge) {
+    var id = edge.id();
     clearMarks(true);
     cy.elements().not(edge.union(edge.connectedNodes())).addClass("dim");
     edge.addClass("on");
     edge.connectedNodes().addClass("near");
+    marked = function () { var again = cy.getElementById(id); if (again.length) markLine(again); };
     placeLabels();
+  }
+
+  function edgePanel(edge) {
+    var e = edge.data("raw"), from = cy.getElementById(e.from), to = cy.getElementById(e.to);
+    selected = null;
+    markLine(edge);
     panel.classList.add("open");
     body.textContent = "";
     var head = el("div", "gp-head");
@@ -753,18 +1019,32 @@
       return;
     }
     if (cy && cy.getElementById(id).length) { select(id); return; }
+    if (sky && sky.placed && sky.at[id]) { bring([id]); select(id, "zoom"); return; }
     expand(id, true);
   }
 
   function expand(id, andSelect) {
+    if (sky && sky.placed && sky.at[id] && sky.order.length >= sky.total) { // every name is in the sky
+      var rank = {};
+      (sky.around[id] || []).forEach(function (e) { var o = e.from === id ? e.to : e.from; if (sky.at[o]) rank[o] = sky.at[o].rank; });
+      var around = Object.keys(rank).sort(function (a, b) { return rank[a] - rank[b]; });
+      bring([id].concat(around.slice(0, 30)));
+      if (around.length > 30) more.textContent = "And " + (around.length - 30) + " more connected to " + sky.at[id].n.name + ".";
+      if (andSelect) select(id);
+      else highlight(cy.getElementById(id));
+      return;
+    }
     get(withQuery(urls.graph, { focus: id, near: 30 }), "json").then(function (d) {
       if (!d.nodes || !d.nodes.length) return;
       var anchor = cy.getElementById(id), at = anchor.length ? anchor.position() : null, add = [];
       var s = scale();
       d.nodes.forEach(function (n, i) {
+        kept[n.id] = true; // asked for: the zoom leaves it
+        delete zoomed[n.id];
         if (cy.getElementById(n.id).length) return;
         var el2 = nodeElement(n, d);
-        if (typeof n.x === "number") el2.position = { x: n.x * s * squeeze, y: n.y * s * squeeze };
+        if (sky && sky.placed && sky.at[n.id]) el2.position = where(sky.at[n.id]);
+        else if (typeof n.x === "number") el2.position = { x: n.x * s * squeeze, y: n.y * s * squeeze };
         else if (at) {
           var a = i / Math.max(1, d.nodes.length) * Math.PI * 2;
           el2.position = { x: at.x + Math.cos(a) * 90, y: at.y + Math.sin(a) * 90 };
@@ -776,6 +1056,7 @@
       });
       cy.add(add);
       applyHidden();
+      renderMore(overview);
       if (d.more) {
         more.textContent = "And " + d.more + " more connected to " + (cy.getElementById(id).data("name") || "it") + ".";
       }
@@ -786,14 +1067,18 @@
 
   // -- layers and filters -------------------------------------------------------------------
 
-  function applyHidden() {
-    if (!cy) return;
-    cy.elements().not(".hull").removeClass("off"); // the physics shows or hides each area's disc
+  function markHidden() {
+    cy.elements().not(".hull").removeClass("off"); // each area's disc is shown or hidden by refreshDiscs
     if (hidden.base) cy.edges(".base").addClass("off");
     if (hidden.extra) {
       cy.elements(".extra").addClass("off");
       cy.nodes(".extra").connectedEdges().addClass("off");
     }
+  }
+
+  function applyHidden() {
+    if (!cy) return;
+    markHidden();
     placeLabels();
     if (sim) startPhysics(false); // what's left settles again, without what's hidden
   }
@@ -817,6 +1102,7 @@
     cy.elements().not(hit).addClass("dim");
     cy.edges().not(hit).addClass("faint"); // hundreds of dimmed lines still read as a knot: all but gone
     hit.addClass("near");
+    marked = function () { filterBy(f); };
     placeLabels();
   }
 
@@ -901,11 +1187,19 @@
   }
 
   function renderMore(data) {
-    more.textContent = data.more > 0 ? "Showing the " + data.nodes.length + " most connected of " +
-      data.total.toLocaleString() + ". Find others with the filter." : "";
+    if (!data || !(data.more > 0)) { more.textContent = ""; return; }
+    var total = data.total.toLocaleString(), extra = Object.keys(zoomed).length > 0 ||
+      Object.keys(kept).some(function (id) { return !base[id]; });
+    if (cy && sky && sky.placed && extra) more.textContent = "Showing " + things().not(".off").length + " of " + total +
+      ". Zoom in to see more.";
+    else if (cy && sky && sky.placed) more.textContent = "Showing the " + data.nodes.length + " most connected of " + total +
+      ". Zoom in to see more, or find others with the filter.";
+    else more.textContent = "Showing the " + data.nodes.length + " most connected of " + total + ". Find others with the filter.";
   }
 
   // -- events -------------------------------------------------------------------------------
+
+  function viewChanged() { if (!lod()) placeLabels(); } // the zoom's names, then everyone's labels
 
   function wire() {
     cy.on("tap", "node", function (evt) {
@@ -940,7 +1234,7 @@
       // A pan moves every name alike; once it stops, names that now fit are placed, and those pushed
       // off the edge move in.
       if (settle) window.clearTimeout(settle);
-      settle = window.setTimeout(function () { settle = null; placeLabels(); }, 150);
+      settle = window.setTimeout(function () { settle = null; viewChanged(); }, 150);
       if (pending || cy.zoom() === lastZoom) return;
       pending = true;
       window.requestAnimationFrame(function () { pending = false; placeLabels(); });
@@ -977,6 +1271,7 @@
       if (!box.hasAttribute("data-layer-toggle")) return;
       hidden[box.getAttribute("data-layer-toggle")] = !box.checked;
       applyHidden();
+      lod();
     });
   }
 
@@ -1036,6 +1331,7 @@
     more.textContent = "";
     get(urls.graph, "json").then(function (data) {
       overview = data;
+      forgetZoom();
       renderSummary(data);
       if (!data.nodes || !data.nodes.length) {
         say(data.message || "Nothing to draw yet.");

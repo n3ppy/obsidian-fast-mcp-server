@@ -226,6 +226,8 @@ def test_an_embedding_app_can_give_the_graph_its_own_tab(world) -> None:
     script = (assets.STATIC / "graph.js").read_text(encoding="utf-8")
     assert 'classList.contains("graph-tab")' in script  # the counts drawn as tiles there
     assert 'f.indexOf("nodes:") === 0' in script and 'node[mark > 0]' in script  # the app's flags and rings
+    # an app that places every name says how many (``sky``), and the zoom draws from ``?sky=1``
+    assert "data.sky > data.nodes.length" in script and "withQuery(urls.graph, { sky: 1 })" in script
 
 
 def test_note_graph_keeps_to_the_most_connected_and_finds_by_name() -> None:
