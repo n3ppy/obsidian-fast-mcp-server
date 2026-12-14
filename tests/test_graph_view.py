@@ -232,6 +232,9 @@ def test_an_embedding_app_can_give_the_graph_its_own_tab(world) -> None:
     css = (assets.STATIC / "graph.css").read_text(encoding="utf-8")
     assert "drawPhone" not in script and "nodes.slice(0, budget())" in script and "bringFiltered(f)" in script
     assert 'panel.setAttribute("data-sheet", state)' in script and '.graph-panel[data-sheet="full"]' in css
+    # on a laptop the map is full width and the panel slides out over it; the map shows what's true now
+    assert 'sideOut(true)' in script and ".graph-body:not(.side) .graph-panel" in css
+    assert 'e.status !== "past"' in script and '"line-dashed"' not in script and "edge.past" not in script
 
 
 def test_note_graph_keeps_to_the_most_connected_and_finds_by_name() -> None:

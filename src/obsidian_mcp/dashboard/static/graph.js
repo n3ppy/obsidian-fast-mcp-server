@@ -68,8 +68,13 @@
     return fetch(url, { credentials: "same-origin", headers: { accept: as === "json" ? "application/json" : "text/html" } })
       .then(function (r) {
         if (!r.ok) throw new Error(String(r.status));
-        return as === "json" ? r.json() : r.text();
+        return as === "json" ? r.json().then(now) : r.text();
       });
+  }
+  // The map shows what's true now: a link that has ended is left off it (the panel's "Changed" keeps it).
+  function now(d) {
+    if (d && Array.isArray(d.edges)) d.edges = d.edges.filter(function (e) { return e.status !== "past"; });
+    return d;
   }
 
   function say(text) {
@@ -92,20 +97,17 @@
     };
   }
 
-  // A plain circle, SIZE across to the outside of its line, filled with the page's colour: a line
-  // drawn to the node's centre is hidden under it, so lines meet the circle. Dashed in the app's
-  // colour with no note yet; a dot when it changed this week.
+  // A plain dot, SIZE across. With a note it's solid, in the ink's colour; with none yet it's a ring
+  // in the app's colour, hollow (the page's colour inside, so a line to its centre stops at it).
   var images = {};
-  function image(size, note, changed) {
-    var k = [size, note, changed, colours.paper, colours.ink, colours.series].join("|");
+  function image(size, note) {
+    var k = [size, note, colours.paper, colours.ink, colours.series].join("|");
     if (images[k]) return images[k];
-    var stroke = note ? colours.ink : colours.series;
-    var dash = note ? "" : ' stroke-dasharray="2.5 2"';
+    var r = (SIZE[size] - 1.5) / 2;
     var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">' +
-      '<circle cx="12" cy="12" r="' + (SIZE[size] - 1.5) / 2 + '" fill="' + colours.paper + '" stroke="' + stroke +
-      '" stroke-width="1.5"' + dash + "/>" +
-      (changed ? '<circle cx="' + (12 + SIZE[size] * 0.36) + '" cy="' + (12 - SIZE[size] * 0.36) + '" r="2.6" fill="' +
-        colours.series + '"/>' : "") + "</svg>"; // on the circle's edge, top right
+      (note ? '<circle cx="12" cy="12" r="' + (SIZE[size] / 2) + '" fill="' + colours.ink + '" fill-opacity="0.82"/>'
+        : '<circle cx="12" cy="12" r="' + r + '" fill="' + colours.paper + '" stroke="' + colours.series +
+          '" stroke-width="1.6"/>') + "</svg>";
     images[k] = "data:image/svg+xml;utf8," + encodeURIComponent(svg);
     return images[k];
   }
@@ -267,7 +269,6 @@
       { selector: "edge.link", style: { "opacity": 0.18 } }, // your links quieter than what the app learned
       { selector: "edge.far", style: { "opacity": 0.06 } }, // zoomed in, to a name off screen
       { selector: "edge.hover, edge.on, edge.near, edge.lit", style: { "opacity": 1 } },
-      { selector: "edge.past", style: { "line-style": "dashed" } },
       { selector: "edge.disputed", style: { "line-color": colours.rose, "label": "!", "color": colours.rose } },
       { selector: "edge.fact.hover, edge.fact.on", style: { "label": "data(label)" } }, // the panel lists the rest
       { selector: "edge.disputed.hover, edge.disputed.on", style: { "label": "data(flag)" } },
@@ -298,7 +299,7 @@
     var imp = n.importance || 1;
     return { group: "nodes", data: {
       id: n.id, name: n.name, lab: "", side: "b", z: 0, kind: kindOf(n), note: n.note || "", imp: imp, facts: n.facts || 0,
-      hit: HIT[imp], img: image(imp, !!n.note, recent(n, data)), disputed: n.disputed || 0,
+      hit: HIT[imp], img: image(imp, !!n.note), disputed: n.disputed || 0,
       changed: recent(n, data) ? 1 : 0, mark: n.mark || 0, raw: n,
     }, classes: n.note ? "base" : "extra" };
   }
@@ -874,6 +875,7 @@
       if (simAt[id]) { simAt[id].r = size(node) / 2; simAt[id].pad = FORCE.room / 2; }
     }
     selected = id;
+    sideOut(true); // the side panel out first, so the name is centred in the map left of it
     if (move !== false) inSight(); // a phone's map scrolled up first, so there's room above the sheet
     // Centred at once, then named: the names are placed where they'll be seen, and a name changed
     // mid-animation can come out blank (Cytoscape keeps the texture it drew while moving).
@@ -887,10 +889,10 @@
   // never out; at once for anyone who asks for less motion. Names are placed when it lands.
   var moving = false, still = window.matchMedia("(prefers-reduced-motion: reduce)");
   function zoomTo(node) {
-    var bb = node.closedNeighborhood().nodes().boundingBox(), W = cy.width(), band = clear(), H = band.bottom - band.top;
+    var bb = node.closedNeighborhood().nodes().boundingBox(), band = clear(), W = band.right - band.left, H = band.bottom - band.top;
     var z = Math.min(cy.maxZoom(), Math.max(cy.zoom(),
       Math.min(1.6, W / (bb.w + Math.min(240, W * 0.4)), H / (bb.h + Math.min(160, H * 0.4)))));
-    var p = node.position(), pan = { x: W / 2 - p.x * z, y: (band.top + band.bottom) / 2 - p.y * z };
+    var p = node.position(), pan = { x: (band.left + band.right) / 2 - p.x * z, y: (band.top + band.bottom) / 2 - p.y * z };
     cy.stop();
     if (still.matches) { cy.viewport({ zoom: z, pan: pan }); return; }
     moving = true;
@@ -900,17 +902,20 @@
 
   function centreOn(node) { // in the part of the map in sight
     var band = clear(), p = node.renderedPosition();
-    cy.panBy({ x: cy.width() / 2 - p.x, y: (band.top + band.bottom) / 2 - p.y });
+    cy.panBy({ x: (band.left + band.right) / 2 - p.x, y: (band.top + band.bottom) / 2 - p.y });
   }
 
   // The part of the map in sight on a phone: under the page's sticky header, if any, and above the
   // sheet as it peeks, top to bottom in the canvas.
   function clear() {
-    var H = cy.height();
-    if (!phone.matches) return { top: 0, bottom: H };
+    var H = cy.height(), W = cy.width();
+    if (!phone.matches) { // on a laptop, left of the side panel when it's out
+      var cut = sideOpen() ? Math.min(W * 0.5, panel.getBoundingClientRect().width + 14) : 0;
+      return { top: 0, bottom: H, left: 0, right: W - cut };
+    }
     var r = canvas.getBoundingClientRect(), edge = window.innerHeight - Math.min(300, window.innerHeight * 0.42);
     var top = Math.max(0, under() - r.top), bottom = Math.min(H, edge - r.top);
-    return bottom - top < 120 ? { top: 0, bottom: H } : { top: top, bottom: bottom };
+    return bottom - top < 120 ? { top: 0, bottom: H, left: 0, right: W } : { top: top, bottom: bottom, left: 0, right: W };
   }
   function under() { // the foot of a header that stays at the top of the screen
     var head = document.querySelector("body > header");
@@ -944,6 +949,7 @@
 
   function openPanel(id) {
     panel.classList.add("open");
+    sideOut(true);
     showing = true;
     sheet("peek");
     body.setAttribute("aria-busy", "true");
@@ -959,6 +965,7 @@
 
   function closePanel() {
     panel.classList.remove("open");
+    sideOut(false);
     body.textContent = "";
     listing();
   }
@@ -991,6 +998,7 @@
     selected = null;
     markLine(edge);
     panel.classList.add("open");
+    sideOut(true);
     showing = true;
     sheet("peek");
     body.textContent = "";
@@ -1032,8 +1040,12 @@
   function listing() { // with nothing selected: the nodes by importance, usable by keyboard
     body.textContent = "";
     if (!cy) return;
-    var head = el("div", "gp-head");
+    var head = el("div", "gp-head"), hide = el("button", "gp-close", "\u00d7");
     head.appendChild(el("h3", "", "Most connected"));
+    hide.type = "button";
+    hide.setAttribute("aria-label", "Hide the panel");
+    hide.setAttribute("data-side", "0");
+    head.appendChild(hide);
     body.appendChild(head);
     var ul = el("ul", "plain gp-list");
     things().sort(function (a, b) { return b.data("imp") - a.data("imp") || b.degree() - a.degree(); })
@@ -1064,6 +1076,22 @@
   overviewButton.type = "button";
   overviewButton.setAttribute("data-reset", "1");
   canvas.parentNode.appendChild(overviewButton);
+
+  // -- the side panel (laptops) ----------------------------------------------------------------
+  // On a laptop the map takes the full width, and the panel slides out over its right side: when a
+  // name or a line is chosen, or with the "Details" button. Its × puts it away.
+  var sideButton = el("button", "graph-side", "Details");
+  sideButton.type = "button";
+  sideButton.setAttribute("data-side", "1");
+  sideButton.setAttribute("aria-controls", "graph-panel");
+  canvas.parentNode.appendChild(sideButton);
+  var bodyBox = panel.parentNode;
+  function sideOpen() { return bodyBox.classList.contains("side"); }
+  function sideOut(open) {
+    bodyBox.classList.toggle("side", !!open);
+    sideButton.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  sideOut(false);
   function sheet(state) {
     panel.setAttribute("data-sheet", state);
     handle.setAttribute("aria-expanded", state === "full" ? "true" : "false");
@@ -1249,15 +1277,16 @@
       shape.setAttribute("stroke", what === "line-link" ? "var(--muted)" : what === "line-disputed" ?
         "var(--rose, var(--err))" : "var(--series, var(--s0))");
       shape.setAttribute("stroke-width", what === "line-link" ? "1.2" : "1.8");
-      if (what === "line-past") shape.setAttribute("stroke-dasharray", "3 2");
     } else {
       shape = document.createElementNS(SVG, "circle");
       shape.setAttribute("cx", 8); shape.setAttribute("cy", 8); shape.setAttribute("r", 5.5);
-      shape.setAttribute("fill", "var(--card)");
-      shape.setAttribute("stroke", what === "nonote" || what === "mark" ? "var(--series, var(--s0))" : "var(--fg)");
-      shape.setAttribute("stroke-width", what === "mark" ? "2.6" : "1.3");
-      if (what === "mark") { shape.setAttribute("fill", "none"); shape.setAttribute("stroke-opacity", ".45"); }
-      if (what === "nonote") shape.setAttribute("stroke-dasharray", "2.5 2");
+      shape.setAttribute("fill", what === "note" ? "var(--fg)" : what === "mark" ? "none" : "var(--card)");
+      if (what === "note") { shape.setAttribute("fill-opacity", ".82"); shape.setAttribute("r", 5); }
+      else {
+        shape.setAttribute("stroke", "var(--series, var(--s0))");
+        shape.setAttribute("stroke-width", what === "mark" ? "2.6" : "1.5");
+        if (what === "mark") shape.setAttribute("stroke-opacity", ".45");
+      }
     }
     svg.appendChild(shape);
     return svg;
@@ -1269,14 +1298,12 @@
     data.nodes.forEach(function (n) { if (!n.note) types.nonote = true; });
     data.edges.forEach(function (e) {
       types[e.type] = true;
-      if (e.status === "past") types.past = true;
       if (e.status === "disputed") types.disputed = true;
     });
     var items = [["line-link", "your link"]];
     if (types.fact) items.push(["line-fact", layerKey]);
-    if (types.past) items.push(["line-past", "past"]);
     if (types.disputed) items.push(["line-disputed", "disputed"]);
-    if (types.nonote) items.push(["nonote", "no note yet"]);
+    if (types.nonote) { items.push(["note", "has a note"]); items.push(["nonote", "no note yet"]); }
     if (markWord && data.nodes.some(function (n) { return n.mark; })) items.push(["mark", markWord]);
     items.forEach(function (it, i) {
       if (i) keyRow.appendChild(document.createTextNode(" \u00b7 "));
@@ -1381,7 +1408,7 @@
   function hideTip() { if (tip) tip.hidden = true; }
 
   document.addEventListener("click", function (evt) {
-    var t = evt.target.closest ? evt.target.closest("[data-focus],[data-expand],[data-close],[data-filter],[data-reset],[data-layer-toggle]") : null;
+    var t = evt.target.closest ? evt.target.closest("[data-focus],[data-expand],[data-close],[data-filter],[data-reset],[data-layer-toggle],[data-side]") : null;
     if (!t || !root.contains(t)) return;
     if (t.hasAttribute("data-focus")) { evt.preventDefault(); focus(t.getAttribute("data-focus")); hidePicks(); }
     else if (t.hasAttribute("data-expand")) {
@@ -1390,6 +1417,7 @@
       if (phone.matches) smaller(); // the map, to see them
     }
     else if (t.hasAttribute("data-close")) { evt.preventDefault(); clearSelection(); closePanel(); }
+    else if (t.hasAttribute("data-side")) { evt.preventDefault(); sideOut(t.getAttribute("data-side") === "1"); }
     else if (t.hasAttribute("data-filter")) { // a second press shows everything again
       evt.preventDefault();
       if (t.getAttribute("aria-pressed") === "true") clearMarks();
