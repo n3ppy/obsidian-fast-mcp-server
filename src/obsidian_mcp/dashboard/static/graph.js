@@ -4,16 +4,20 @@
 //
 // - Names, labels and quotes are always text, never HTML: they come from notes. Panels are
 //   HTML the server escaped.
-// - Positions come from the server when it has them, so nothing moves on its own; notes
-//   without one are laid out once, here, and then stay put.
+// - Positions come from the server when it has them; notes without one are laid out once, here.
+//   With d3-force loaded (vendored, ``data-physics``), the map then has live physics: links are
+//   springs, names push apart, and each is pulled to its topic area. It opens settled; dragging a
+//   name pulls its neighbours along. Never on its own for anyone who asks for less motion.
+// - Every node is a plain circle, sized by importance: its kind is in the tooltip and the panel.
+//   Lines run to the circle's edge.
 // - Under 760px there's no full canvas: the focused node and up to 12 neighbours in a
 //   circle, with the panel below.
 // - Keys: Esc closes the panel, then clears the selection. The panel's list works without
 //   the canvas.
 // - Quiet by default: a few names per area are labelled, the rest as you hover, click or zoom in,
 //   each on a halo of the page's colour, never a box. Nodes that carry an area (an app's topic
-//   areas) are drawn on a soft disc with the area's name. A click centres the node and zooms in on
-//   its neighbours, never out.
+//   areas) are drawn on a soft disc with the area's name, and lines between areas as plainly as
+//   any. A click centres the node and zooms in on its neighbours, never out.
 (function () {
   "use strict";
 
@@ -39,7 +43,7 @@
   var memo = "kx-graph:" + (root.getAttribute("data-vault") || "");
   var cy = null, overview = null, colours = null, selected = null, tip = null;
   var hidden = { base: false, extra: false };
-  var SIZE = { 1: 10, 2: 16, 3: 24 }; // drawn; the hit area is at least 24px
+  var SIZE = { 1: 10, 2: 16, 3: 22 }; // the circle drawn; the hit area is at least 24px
   var HIT = { 1: 24, 2: 26, 3: 34 };
   var KIND = { person: "person", project: "project", organisation: "organisation", place: "place", note: "note" };
 
@@ -81,25 +85,20 @@
     };
   }
 
-  function shapePath(kind, s) {
-    var h = s / 2, c = 12; // drawn in a 24-unit box, centred
-    if (kind === "project") return '<rect x="' + (c - h) + '" y="' + (c - h) + '" width="' + s + '" height="' + s + '" rx="' + (s / 4) + '"/>';
-    if (kind === "organisation") return '<path d="M' + c + " " + (c - h) + "L" + (c + h) + " " + c + "L" + c + " " + (c + h) + "L" + (c - h) + " " + c + 'Z"/>';
-    if (kind === "place") return '<path d="M' + c + " " + (c - h) + "L" + (c + h) + " " + (c + h * 0.8) + "L" + (c - h) + " " + (c + h * 0.8) + 'Z"/>';
-    return '<circle cx="' + c + '" cy="' + c + '" r="' + h + '"/>';
-  }
-
+  // A plain circle, SIZE across to the outside of its line, filled with the page's colour: a line
+  // drawn to the node's centre is hidden under it, so lines meet the circle. Dashed in the app's
+  // colour with no note yet; a dot when it changed this week.
   var images = {};
-  function image(kind, size, note, changed) {
-    var k = [kind, size, note, changed, colours.paper, colours.ink, colours.series].join("|");
+  function image(size, note, changed) {
+    var k = [size, note, changed, colours.paper, colours.ink, colours.series].join("|");
     if (images[k]) return images[k];
-    var s = kind === "other" ? 7 : SIZE[size];
     var stroke = note ? colours.ink : colours.series;
     var dash = note ? "" : ' stroke-dasharray="2.5 2"';
     var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">' +
-      '<g fill="' + (kind === "other" ? stroke : colours.paper) + '" stroke="' + stroke + '" stroke-width="1.5"' + dash + ">" +
-      shapePath(kind, Math.min(s, 21)) + "</g>" +
-      (changed ? '<circle cx="20" cy="4" r="3" fill="' + colours.series + '"/>' : "") + "</svg>";
+      '<circle cx="12" cy="12" r="' + (SIZE[size] - 1.5) / 2 + '" fill="' + colours.paper + '" stroke="' + stroke +
+      '" stroke-width="1.5"' + dash + "/>" +
+      (changed ? '<circle cx="' + (12 + SIZE[size] * 0.36) + '" cy="' + (12 - SIZE[size] * 0.36) + '" r="2.6" fill="' +
+        colours.series + '"/>' : "") + "</svg>"; // on the circle's edge, top right
     images[k] = "data:image/svg+xml;utf8," + encodeURIComponent(svg);
     return images[k];
   }
@@ -115,7 +114,7 @@
   function fixed(px) { return function (ele) { return px / ele.cy().zoom(); }; }
   // Where a label sits: below its node, or above, right or left where below is taken.
   function side(ele) { return ele.data("side") || "b"; }
-  function drawn(n) { return n.data("kind") === "other" ? 7 : SIZE[n.data("imp")]; }
+  function drawn(n) { return SIZE[n.data("imp")]; }
   function gap(ele) { return (drawn(ele) - ele.data("hit")) / 2; } // from the hit area to the shape
   function labelBox(p, h, w, s) { // on screen: p the node's centre, h its drawn half-size, w the label's width
     if (s === "b") return [p.x - w / 2, p.y + h - 2, p.x + w / 2, p.y + h + 20];
@@ -151,7 +150,7 @@
       var p = n.renderedPosition(), h = drawn(n) * z / 2 + 1;
       bodies[n.id()] = [p.x - h, p.y - h, p.x + h, p.y + h, n.id()];
     });
-    cy.nodes(".hull").forEach(function (a) { // each area's name, above its disc, is taken first
+    cy.nodes(".hull").not(".off").forEach(function (a) { // each area's name, above its disc, is taken first
       var p = a.renderedPosition(), top = p.y - a.data("w") * z / 2, w = textWidth(a.data("name").toUpperCase()) / 2 + 4;
       taken.push([p.x - w, top - 18, p.x + w, top + 2]);
     });
@@ -246,6 +245,8 @@
       { selector: "node[mark > 0]", style: { "underlay-color": colours.series, "underlay-opacity": 0.3,
         "underlay-padding": 7 } },
       { selector: "edge", style: {
+        // to each node's centre, under its circle: the line meets the circle, not the larger hit area
+        "source-endpoint": "inside-to-node", "target-endpoint": "inside-to-node",
         "width": 1, "line-color": colours.muted, "curve-style": "straight", "overlay-opacity": 0, "font-size": fixed(11),
         "font-family": "system-ui, sans-serif", "color": colours.ink, "text-outline-color": colours.paper,
         "text-outline-width": fixed(3), "text-outline-opacity": 0.9, "text-rotation": "autorotate",
@@ -255,7 +256,6 @@
       { selector: "edge", style: { "opacity": 0.45 } }, // quiet until a node is hovered or chosen
       { selector: "edge.fact", style: { "opacity": 0.3 } },
       { selector: "edge.link", style: { "opacity": 0.18 } }, // your links quieter than what the app learned
-      { selector: "edge.across", style: { "opacity": 0.06 } }, // between two areas: faint until an end is hovered or chosen
       { selector: "edge.hover, edge.on, edge.near, edge.lit", style: { "opacity": 1 } },
       { selector: "edge.past", style: { "line-style": "dashed" } },
       { selector: "edge.disputed", style: { "line-color": colours.rose, "label": "!", "color": colours.rose } },
@@ -287,7 +287,7 @@
     var imp = n.importance || 1;
     return { group: "nodes", data: {
       id: n.id, name: n.name, lab: "", side: "b", z: 0, kind: kindOf(n), note: n.note || "", imp: imp, facts: n.facts || 0,
-      hit: HIT[imp], img: image(kindOf(n), imp, !!n.note, recent(n, data)), disputed: n.disputed || 0,
+      hit: HIT[imp], img: image(imp, !!n.note, recent(n, data)), disputed: n.disputed || 0,
       changed: recent(n, data) ? 1 : 0, mark: n.mark || 0, raw: n,
     }, classes: n.note ? "base" : "extra" };
   }
@@ -372,17 +372,20 @@
     });
     data.edges.forEach(function (e) { if (have[e.from] && have[e.to]) els.push(edgeElement(e)); });
     markHubs(els);
-    markAcross(els);
     els = areaDiscs(els).concat(els); // drawn first, so under the rest
+    stopPhysics();
     if (cy) cy.destroy();
     cy = window.cytoscape({
       container: canvas, elements: els, style: styles(), layout: { name: "preset" },
-      minZoom: 0.2, maxZoom: 3, boxSelectionEnabled: false, autoungrabify: true, selectionType: "single",
+      minZoom: 0.2, maxZoom: 3, boxSelectionEnabled: false, autoungrabify: !physical(), selectionType: "single",
     });
     lastZoom = styledZoom = null;
-    cy.fit(undefined, 24);
     wire();
+    wirePhysics();
     applyHidden();
+    startPhysics(true);
+    cy.fit(undefined, 24);
+    placeLabels();
     if (focus) select(focus, false);
   }
 
@@ -402,20 +405,17 @@
     });
   }
 
-  // A line between two areas is all but hidden until one of its ends is hovered or chosen: the
-  // areas read as areas, not as one knot.
-  function markAcross(els) {
-    var area = {};
-    els.forEach(function (e) { if (e.group === "nodes") area[e.data.id] = e.data.raw.area || ""; });
-    els.forEach(function (e) {
-      if (e.group !== "edges") return;
-      var a = area[e.data.source], b = area[e.data.target];
-      if (a && b && a !== b) e.classes += " across";
-    });
-  }
-
   // A soft disc under each area with three or more nodes drawn, its name inside the top: around
   // its centre, out to all but its farthest few.
+  function disc(ps) {
+    var cx = 0, cy0 = 0;
+    ps.forEach(function (p) { cx += p.x; cy0 += p.y; });
+    cx /= ps.length; cy0 /= ps.length;
+    var ds = ps.map(function (p) { return Math.sqrt((p.x - cx) * (p.x - cx) + (p.y - cy0) * (p.y - cy0)); })
+      .sort(function (x, y) { return x - y; });
+    return { x: cx, y: cy0, w: 2 * (ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.9))] + 30) };
+  }
+
   function areaDiscs(els) {
     var groups = {}, out = [];
     els.forEach(function (e) {
@@ -425,17 +425,141 @@
     Object.keys(groups).sort().forEach(function (a) {
       var ps = groups[a];
       if (ps.length < 3) return;
-      var cx = 0, cy0 = 0;
-      ps.forEach(function (p) { cx += p.x; cy0 += p.y; });
-      cx /= ps.length; cy0 /= ps.length;
-      var ds = ps.map(function (p) { return Math.sqrt((p.x - cx) * (p.x - cx) + (p.y - cy0) * (p.y - cy0)); })
-        .sort(function (x, y) { return x - y; });
-      var r = ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.9))] + 30;
-      out.push({ group: "nodes", data: { id: "area\u0001" + a, name: a, w: 2 * r, z: 0, raw: {}, kind: "hull", imp: 1, hit: 0, img: "none",
+      var d = disc(ps);
+      out.push({ group: "nodes", data: { id: "area\u0001" + a, name: a, w: d.w, z: 0, raw: {}, kind: "hull", imp: 1, hit: 0, img: "none",
         lab: "", side: "b" }, classes: "hull",
-        position: { x: cx, y: cy0 }, selectable: false, grabbable: false });
+        position: { x: d.x, y: d.y }, selectable: false, grabbable: false });
     });
     return out;
+  }
+
+  // -- physics ------------------------------------------------------------------------------------
+  // Live forces, with d3-force (vendored; without it the map is drawn still). Links are springs,
+  // lighter between two areas; names push each other apart and never overlap; each is pulled to its
+  // area's centre. The areas keep the directions the server's layout gave them round the map, drawn
+  // in as close as the names shown let them, so no two lie on each other. The forces run before the
+  // map is shown, so it opens settled, then finish live for a moment. Dragging a name pulls its
+  // neighbours along and lets them settle when it's let go; adding names, or hiding a layer, lets
+  // the rest settle again. For anyone who asks for less motion, nothing moves on its own.
+  // In the map's units, where a node is SIZE across: room is the least gap between two circles, spread
+  // an area's radius per square root of its names, gap between two areas' discs.
+  var FORCE = { room: 7, charge: -30, reach: 200, link: 30, across: 0.02, pull: 0.2, spread: 15, gap: 100 };
+  var sim = null, simNodes = [], simAt = {}, dragged = null, labelled = 0, squeeze = 1;
+  var physicsUrls = (root.getAttribute("data-physics") || "").split(/\s+/).filter(Boolean);
+  function physical() { return !!(window.d3 && window.d3.forceSimulation) && !phone.matches; }
+  function stopPhysics() {
+    if (sim) sim.stop();
+    sim = null; simNodes = []; simAt = {}; dragged = null;
+  }
+
+  // Each area's centre: its names' middle, and the middle for names in no area; then all of them
+  // moved in or out together, until the two closest areas are just clear of each other.
+  function areaCentres(nodes) {
+    var sum = {}, out = {}, f = 0, keys, i, j;
+    nodes.forEach(function (o) {
+      var c = sum[o.area] || (sum[o.area] = { x: 0, y: 0, n: 0 });
+      c.x += o.x; c.y += o.y; c.n++;
+    });
+    keys = Object.keys(sum);
+    keys.forEach(function (a) {
+      var c = sum[a];
+      out[a] = { x: a ? c.x / c.n : 0, y: a ? c.y / c.n : 0, r: FORCE.spread * Math.sqrt(c.n) };
+    });
+    for (i = 0; i < keys.length; i++) {
+      for (j = i + 1; j < keys.length; j++) {
+        var a = out[keys[i]], b = out[keys[j]], d = Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+        if (d > 1e-6) f = Math.max(f, (a.r + b.r + FORCE.gap) / d);
+      }
+    }
+    if (!f) f = 1;
+    keys.forEach(function (a) { out[a].x *= f; out[a].y *= f; });
+    return { at: out, f: f };
+  }
+
+  // fresh: a map just drawn, at the server's positions: drawn in to fit, settled before it's shown.
+  // Otherwise names were added or hidden: the rest settle again, from where they are.
+  function startPhysics(fresh) {
+    stopPhysics();
+    if (!cy || !physical()) return;
+    var d3 = window.d3, degree = {}, links = [];
+    simNodes = things().filter(function (n) { return !n.hasClass("off"); }).map(function (n) {
+      var p = n.position(), o = { id: n.id(), x: p.x, y: p.y, area: (n.data("raw") || {}).area || "", r: drawn(n) / 2, ele: n };
+      simAt[o.id] = o;
+      return o;
+    });
+    if (!simNodes.length) return;
+    var found = areaCentres(simNodes), centre = found.at;
+    if (fresh) { // the server's map as a whole, drawn in (or out) to the names shown
+      squeeze = found.f;
+      simNodes.forEach(function (o) { o.x *= found.f; o.y *= found.f; });
+    }
+    cy.edges().forEach(function (e) {
+      var a = simAt[e.data("source")], b = simAt[e.data("target")];
+      if (!a || !b || a === b || e.hasClass("off")) return;
+      degree[a.id] = (degree[a.id] || 0) + 1;
+      degree[b.id] = (degree[b.id] || 0) + 1;
+      links.push({ source: a, target: b, across: a.area !== b.area });
+    });
+    sim = d3.forceSimulation(simNodes).stop()
+      .force("link", d3.forceLink(links).distance(function (l) { return FORCE.link + l.source.r + l.target.r; })
+        .strength(function (l) { return (l.across ? FORCE.across : 1) / Math.min(degree[l.source.id], degree[l.target.id]); }))
+      .force("charge", d3.forceManyBody().strength(FORCE.charge).distanceMax(FORCE.reach))
+      .force("collide", d3.forceCollide(function (o) { return o.r + FORCE.room / 2; }).iterations(2))
+      .force("x", d3.forceX(function (o) { return centre[o.area].x; }).strength(FORCE.pull))
+      .force("y", d3.forceY(function (o) { return centre[o.area].y; }).strength(FORCE.pull))
+      .on("tick", function () { paint(false); })
+      .on("end", function () { paint(true); });
+    if (fresh || still.matches) { // settled out of sight (tick() draws nothing), then shown
+      sim.alpha(fresh ? 1 : 0.4);
+      var until = still.matches ? sim.alphaMin() : 0.04;
+      while (sim.alpha() > until) sim.tick();
+      paint(true);
+      if (!still.matches) sim.restart(); // the last of it, live
+    } else {
+      sim.alpha(0.4).restart();
+    }
+  }
+
+  // The nodes where the forces have them, and the areas' discs around them; names placed again
+  // a few times a second while they move, and when they stop.
+  function paint(done) {
+    if (!cy || !simNodes.length) return;
+    var groups = {};
+    cy.batch(function () {
+      simNodes.forEach(function (o) {
+        if (o !== dragged) o.ele.position({ x: o.x, y: o.y });
+        if (o.area) (groups[o.area] = groups[o.area] || []).push(o);
+      });
+      cy.nodes(".hull").forEach(function (h) { // an area with under three names shown has no disc
+        var ps = groups[h.data("name")];
+        if (!ps || ps.length < 3) { h.addClass("off"); return; }
+        var d = disc(ps);
+        h.removeClass("off");
+        h.position({ x: d.x, y: d.y });
+        if (Math.abs(h.data("w") - d.w) > 0.5) h.data("w", d.w);
+      });
+    });
+    var now = Date.now();
+    if (done || now - labelled > 300) { labelled = now; placeLabels(); }
+  }
+
+  // Dragging a name: it follows the pointer, its neighbours follow it, and when it's let go the
+  // forces take it back among them. Without physics, or with less motion asked for, only it moves.
+  function wirePhysics() {
+    cy.on("drag", "node", function (evt) {
+      var o = sim && !still.matches && simAt[evt.target.id()];
+      if (!o) return;
+      var p = evt.target.position();
+      o.fx = p.x; o.fy = p.y;
+      if (dragged !== o) { dragged = o; hideTip(); sim.alphaTarget(0.3).restart(); }
+    });
+    cy.on("free", "node", function (evt) {
+      var o = sim && simAt[evt.target.id()];
+      if (!o || dragged !== o) return;
+      o.fx = o.fy = null;
+      dragged = null;
+      sim.alphaTarget(0);
+    });
   }
 
   function drawPhone(data, focus) { // the focus and its neighbours in a circle
@@ -461,6 +585,7 @@
     data.edges.forEach(function (e) {
       if (have[e.from] && have[e.to] && (e.from === focus || e.to === focus)) els.push(edgeElement(e));
     });
+    stopPhysics();
     if (cy) cy.destroy();
     cy = window.cytoscape({ container: canvas, elements: els, style: styles(), layout: { name: "preset" },
       userZoomingEnabled: false, userPanningEnabled: false, autoungrabify: true, boxSelectionEnabled: false });
@@ -639,7 +764,7 @@
       d.nodes.forEach(function (n, i) {
         if (cy.getElementById(n.id).length) return;
         var el2 = nodeElement(n, d);
-        if (typeof n.x === "number") el2.position = { x: n.x * s, y: n.y * s };
+        if (typeof n.x === "number") el2.position = { x: n.x * s * squeeze, y: n.y * s * squeeze };
         else if (at) {
           var a = i / Math.max(1, d.nodes.length) * Math.PI * 2;
           el2.position = { x: at.x + Math.cos(a) * 90, y: at.y + Math.sin(a) * 90 };
@@ -663,13 +788,14 @@
 
   function applyHidden() {
     if (!cy) return;
-    cy.elements().removeClass("off");
+    cy.elements().not(".hull").removeClass("off"); // the physics shows or hides each area's disc
     if (hidden.base) cy.edges(".base").addClass("off");
     if (hidden.extra) {
       cy.elements(".extra").addClass("off");
       cy.nodes(".extra").connectedEdges().addClass("off");
     }
     placeLabels();
+    if (sim) startPhysics(false); // what's left settles again, without what's hidden
   }
 
   function filterBy(f) {
@@ -719,7 +845,8 @@
     }
   }
 
-  // The key draws the same shapes and lines as the canvas, so no font has to have them.
+  // The key draws the same circles and lines as the canvas, so no font has to have them. Kinds have
+  // no key: every node is a circle, and its kind is in the tooltip and the panel.
   var SVG = "http://www.w3.org/2000/svg";
   function keyIcon(what) {
     var svg = document.createElementNS(SVG, "svg");
@@ -736,12 +863,9 @@
       shape.setAttribute("stroke-width", what === "line-link" ? "1.2" : "1.8");
       if (what === "line-past") shape.setAttribute("stroke-dasharray", "3 2");
     } else {
-      var d = { project: "M3 3h10v10H3z", organisation: "M8 1.5 14.5 8 8 14.5 1.5 8z", place: "M8 2 14 13.5H2z" }[what];
-      shape = document.createElementNS(SVG, d ? "path" : "circle");
-      if (d) shape.setAttribute("d", d);
-      else { shape.setAttribute("cx", 8); shape.setAttribute("cy", 8); shape.setAttribute("r", what === "other" ? 2.5 : 5.5); }
-      if (what === "project") shape.setAttribute("rx", 2);
-      shape.setAttribute("fill", what === "other" ? "var(--fg)" : "var(--card)");
+      shape = document.createElementNS(SVG, "circle");
+      shape.setAttribute("cx", 8); shape.setAttribute("cy", 8); shape.setAttribute("r", 5.5);
+      shape.setAttribute("fill", "var(--card)");
       shape.setAttribute("stroke", what === "nonote" || what === "mark" ? "var(--series, var(--s0))" : "var(--fg)");
       shape.setAttribute("stroke-width", what === "mark" ? "2.6" : "1.3");
       if (what === "mark") { shape.setAttribute("fill", "none"); shape.setAttribute("stroke-opacity", ".45"); }
@@ -753,18 +877,14 @@
 
   function renderKey(data) {
     keyRow.textContent = "";
-    var kinds = {}, types = {};
-    data.nodes.forEach(function (n) { kinds[kindOf(n)] = true; if (!n.note) types.nonote = true; });
+    var types = {};
+    data.nodes.forEach(function (n) { if (!n.note) types.nonote = true; });
     data.edges.forEach(function (e) {
       types[e.type] = true;
       if (e.status === "past") types.past = true;
       if (e.status === "disputed") types.disputed = true;
     });
-    var items = [];
-    ["person", "project", "organisation", "place"].forEach(function (k) { if (kinds[k]) items.push([k, k]); });
-    if (kinds.other && items.length) items.push(["other", "other"]);
-    if (kinds.note && !items.length) items.push(["note", "note"]);
-    items.push(["line-link", "your link"]);
+    var items = [["line-link", "your link"]];
     if (types.fact) items.push(["line-fact", layerKey]);
     if (types.past) items.push(["line-past", "past"]);
     if (types.disputed) items.push(["line-disputed", "disputed"]);
@@ -945,7 +1065,7 @@
       cy.style(styles());
       things().forEach(function (n) {
         var raw = n.data("raw");
-        n.data("img", image(n.data("kind"), n.data("imp"), !!raw.note, !!n.data("changed")));
+        n.data("img", image(n.data("imp"), !!raw.note, !!n.data("changed")));
       });
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class"] });
     var wasPhone = phone.matches;
@@ -954,10 +1074,22 @@
     });
   }
 
-  if (window.cytoscape) { boot(); return; }
-  var s = document.createElement("script");
-  s.src = urls.cyto;
-  s.onload = boot;
-  s.onerror = function () { say("The graph couldn't be loaded. Try again in a moment."); };
-  document.head.appendChild(s);
+  // Cytoscape.js, then the physics in order (each adds to the one global d3), run in the order
+  // added; then the map. Without the physics it's drawn still; without Cytoscape.js, not at all.
+  var need = (window.cytoscape ? [] : [urls.cyto])
+    .concat(window.d3 && window.d3.forceSimulation ? [] : physicsUrls);
+  var left = need.length;
+  function loaded() {
+    if (--left > 0) return;
+    if (window.cytoscape) boot();
+    else say("The graph couldn't be loaded. Try again in a moment.");
+  }
+  if (!left) { left = 1; loaded(); }
+  need.forEach(function (url) {
+    var script = document.createElement("script");
+    script.src = url;
+    script.async = false;
+    script.onload = script.onerror = loaded;
+    document.head.appendChild(script);
+  });
 })();

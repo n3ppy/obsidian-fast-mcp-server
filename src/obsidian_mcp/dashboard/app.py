@@ -906,6 +906,8 @@ def build_app(
             data_note=f"{base()}/wikis/note/{quote(vault, safe='')}?path=", data_layer=layer.label if layer else "",
             data_layer_key=layer.key if layer else "", data_layer_mark=layer.mark if layer else "",
             data_cyto=asset("vendor/cytoscape/cytoscape.min.js"),
+            # the map's live physics: d3-force and what it needs, loaded in this order (each adds to `d3`)
+            data_physics=" ".join(asset(f"vendor/{p}/{p}.min.js") for p in ("d3-dispatch", "d3-quadtree", "d3-timer", "d3-force")),
         )
 
     graphs: dict[str, tuple[float, NoteGraph]] = {}  # a vault's folder -> (when built, its graph)

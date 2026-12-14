@@ -137,16 +137,20 @@ def test_names_and_quotes_are_text_in_the_graph_view(world) -> None:
 
 
 def test_the_graph_view_has_its_own_url_and_is_remembered(world) -> None:
-    graph, again, files, odd, cyto = run(browse(world, [
+    physics = ("d3-dispatch", "d3-quadtree", "d3-timer", "d3-force")
+    graph, again, files, odd, cyto, *d3 = run(browse(world, [
         ("/dash/wikis?view=graph", "alice"),
         ("/dash/wikis", "alice"),
         ("/dash/wikis?view=files", "alice"),
         ("/dash/wikis?view=%3Cscript%3E", "alice"),
         ("/dash/static/" + assets.digest() + "/vendor/cytoscape/cytoscape.min.js", "alice"),
+        *(("/dash/static/" + assets.digest() + f"/vendor/{p}/{p}.min.js", "alice") for p in physics),
     ]))
     assert graph.status_code == 200 and 'id="graph"' in graph.text and "graph.js" in graph.text
     assert 'data-graph="/dash/wikis/graph/notes"' in graph.text
     assert "vendor/cytoscape/cytoscape.min.js" in graph.text
+    listed = graph.text.split('data-physics="', 1)[1].split('"', 1)[0].split()  # in the order they must load
+    assert [u.rsplit("/", 1)[1] for u in listed] == [f"{p}.min.js" for p in physics]
     assert 'href="/dash/wikis?view=graph" aria-current="page"' in graph.text
     assert "kx_wikis=graph" in graph.headers["set-cookie"] and "Path=/dash" in graph.headers["set-cookie"]
     assert 'id="graph"' in again.text and "set-cookie" not in again.headers  # remembered, not reset
@@ -156,6 +160,9 @@ def test_the_graph_view_has_its_own_url_and_is_remembered(world) -> None:
     assert "<script>" not in odd.text.split("</head>", 1)[1].replace('<script src="', "").split("<script")[0]
     assert cyto.status_code == 200 and cyto.headers["content-type"].startswith("text/javascript")
     assert b"eval(" not in cyto.content
+    for got in d3:  # the map's physics, served here like Cytoscape.js, with no eval either
+        assert got.status_code == 200 and got.headers["content-type"].startswith("text/javascript")
+        assert b"eval(" not in got.content and b"new Function" not in got.content
 
 
 def test_with_several_knowledge_bases_the_graph_asks_for_one(world) -> None:
