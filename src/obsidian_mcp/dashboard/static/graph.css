@@ -95,11 +95,47 @@ button.tile.gs-item[aria-pressed="true"] { border-color:var(--accent, var(--fg))
 .gp-actions { display:flex; flex-wrap:wrap; gap:6px 14px; margin:14px 0 0; }
 .gp-actions button.link { color:var(--accent); }
 .gp-actions button.link:hover { text-decoration:underline; }
+/* a long list: the first few, the rest a click away */
+.gp-all { margin:10px 0 0; }
+.gp-all > summary { width:max-content; max-width:100%; cursor:pointer; color:var(--accent); font-size:13px; }
+.gp-all[open] > summary { margin-bottom:10px; }
+.gp-all[open] .gp-all-more, .gp-all:not([open]) .gp-all-less { display:none; }
+.gp-handle, .graph-home { display:none; } /* the phone's sheet, and the way back to the whole map */
 
-/* phones: the focus and its neighbours, then the panel in the page */
-@media (max-width:759px) {
+/* phones: the same map, as wide and tall as the screen allows, the key and switches under it, and the
+   panel a sheet over the foot of the screen (graph.js): a bar, a peek, or all of it */
+@media (max-width:759px), (max-height:500px) and (pointer:coarse) {
+  #graph { display:flex; flex-direction:column; margin-left:-12px; margin-right:-12px; padding:16px 12px;
+    margin-bottom:76px; } /* room for the sheet's bar */
+  #graph > .graph-top { display:contents; }
+  #graph > .graph-body { order:1; margin-top:8px; }
+  #graph > .graph-top > .graph-keyrow:last-child { order:2; margin-top:12px; }
   .graph-body { grid-template-columns:minmax(0, 1fr); }
-  .graph-canvas { height:340px; min-height:0; }
-  .graph-panel { max-height:none; min-height:0; }
-  .graph-reset { margin-left:0; }
+  .graph-canvas { height:clamp(340px, 62svh, 620px); min-height:0; border-radius:10px; }
+  .graph-reset { display:none; }
+  .graph-stage.moved .graph-home { display:block; }
+  .graph-home { position:absolute; z-index:2; top:8px; right:8px; min-height:32px; padding:4px 12px;
+    border:1px solid var(--line); border-radius:999px; background:var(--card); color:var(--fg); font:inherit;
+    font-size:13px; cursor:pointer; }
+  /* the tiles in one row that scrolls sideways, the next one showing at the edge */
+  .graph-tab .graph-summary.tiles { display:flex; flex-wrap:nowrap; gap:8px; margin:0 -12px; padding:0 12px 2px; overflow-x:auto;
+    scroll-snap-type:x mandatory; scroll-padding:0 12px; scrollbar-width:none; }
+  .graph-tab .graph-summary.tiles::-webkit-scrollbar { display:none; }
+  .graph-tab .graph-summary .tile { flex:0 0 40%; padding:10px 12px; border-radius:10px; scroll-snap-align:start; }
+  .graph-tab .graph-summary .tile .n { font-size:22px; }
+  .graph-tab .graph-summary .tile .l { margin-bottom:2px; font-size:10px; }
+  .graph-tab .graph-summary .tile .d { font-size:11px; }
+  .graph-panel { position:fixed; z-index:30; left:0; right:0; bottom:0; max-height:min(300px, 42svh); min-height:0;
+    padding:0 16px calc(12px + env(safe-area-inset-bottom)); overflow:hidden; border-width:1px 0 0;
+    border-radius:16px 16px 0 0; box-shadow:0 -6px 24px rgba(14,14,16,.12); transition:max-height .2s ease; }
+  .graph-panel[data-sheet="bar"] { max-height:calc(64px + env(safe-area-inset-bottom)); }
+  .graph-panel[data-sheet="full"] { max-height:86svh; overflow:auto; overscroll-behavior:contain; }
+  .graph-panel[data-sheet="peek"]::after { content:""; position:absolute; left:0; right:0; bottom:0; height:40px;
+    background:linear-gradient(to bottom, transparent, var(--card)); pointer-events:none; }
+  .gp-handle { display:block; position:sticky; top:0; z-index:1; width:calc(100% + 32px); height:26px; margin:0 -16px 2px;
+    padding:0; border:0; background:var(--card); cursor:pointer; touch-action:none; }
+  .gp-handle::before { content:""; display:block; width:36px; height:4px; margin:11px auto 0; border-radius:2px;
+    background:var(--line); }
+  .gp-handle:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 }
+@media (prefers-reduced-motion:reduce) { .graph-panel { transition:none; } }

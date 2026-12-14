@@ -228,6 +228,10 @@ def test_an_embedding_app_can_give_the_graph_its_own_tab(world) -> None:
     assert 'f.indexOf("nodes:") === 0' in script and 'node[mark > 0]' in script  # the app's flags and rings
     # an app that places every name says how many (``sky``), and the zoom draws from ``?sky=1``
     assert "data.sky > data.nodes.length" in script and "withQuery(urls.graph, { sky: 1 })" in script
+    # phones draw the same map as fewer names, with the panel as a sheet, and a tile's names come from the sky
+    css = (assets.STATIC / "graph.css").read_text(encoding="utf-8")
+    assert "drawPhone" not in script and "nodes.slice(0, budget())" in script and "bringFiltered(f)" in script
+    assert 'panel.setAttribute("data-sheet", state)' in script and '.graph-panel[data-sheet="full"]' in css
 
 
 def test_note_graph_keeps_to_the_most_connected_and_finds_by_name() -> None:

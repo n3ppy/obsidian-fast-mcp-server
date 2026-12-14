@@ -11,9 +11,11 @@
 // - Every node is a plain circle, sized by importance: its kind is in the tooltip and the panel.
 //   Lines run to the circle's edge.
 // - Zooming in shows more, like a telescope: with an app that places every name on its map
-//   (``sky``), less important names come in where you zoom, never more than LOD on screen.
-// - Under 760px there's no full canvas: the focused node and up to 12 neighbours in a
-//   circle, with the panel below.
+//   (``sky``), less important names come in where you zoom, never more than the screen holds.
+//   Circles keep about their size on screen as you zoom in, so the space between them opens and
+//   the names coming in fit there.
+// - Phones get the same map, with fewer names at first since the screen holds fewer: pinch to
+//   zoom, a tap takes the nearest name, and the panel is a sheet over the foot of the screen.
 // - Keys: Esc closes the panel, then clears the selection. The panel's list works without
 //   the canvas.
 // - Quiet by default: a few names per area are labelled, the rest as you hover, click or zoom in,
@@ -41,12 +43,15 @@
   var more = document.getElementById("graph-more");
   var finder = document.getElementById("graph-find");
   var picks = document.getElementById("graph-picks");
-  var phone = window.matchMedia("(max-width: 759px)");
-  var memo = "kx-graph:" + (root.getAttribute("data-vault") || "");
+  var phone = window.matchMedia("(max-width: 759px), (max-height: 500px) and (pointer: coarse)"); // and phones on their side
   var cy = null, overview = null, colours = null, selected = null, tip = null;
   var hidden = { base: false, extra: false };
   var SIZE = { 1: 10, 2: 16, 3: 22 }; // the circle drawn; the hit area is at least 24px
   var HIT = { 1: 24, 2: 26, 3: 34 };
+  // Zoomed in past the whole map, circles and lines are drawn smaller (shrink, in the map's units),
+  // so they keep about their size on screen while the space between them grows.
+  var shrink = 1, fitZoom = 0, KEEP = 1;
+  var coarse = window.matchMedia("(pointer: coarse)"); // a finger: a tap takes the nearest name
   var KIND = { person: "person", project: "project", organisation: "organisation", place: "place", note: "note" };
 
   // -- fetching ---------------------------------------------------------------------------
@@ -114,10 +119,18 @@
   // label moved by a style function alone can keep a stale, blank texture.
   var measure = null, widths = {}, lastZoom = null, styledZoom = null;
   function fixed(px) { return function (ele) { return px / ele.cy().zoom(); }; }
+  function shrunk(v) { return function () { return v * shrink; }; }
+  function thin(v) { return function (ele) { return Math.max(v * shrink, v * 0.8 / ele.cy().zoom()); }; } // a line
+  function shrinkAt(z) { return fitZoom && z > fitZoom ? Math.pow(fitZoom / z, KEEP) : 1; }
   // Where a label sits: below its node, or above, right or left where below is taken.
   function side(ele) { return ele.data("side") || "b"; }
-  function drawn(n) { return SIZE[n.data("imp")]; }
-  function gap(ele) { return (drawn(ele) - ele.data("hit")) / 2; } // from the hit area to the shape
+  function size(n) { return SIZE[n.data("imp")]; } // at any zoom: what the physics keeps apart
+  function drawn(n) { return size(n) * shrink; } // as drawn at this zoom
+  function hitSize(ele) { // shrinks with the circle, but never under 24px on screen once zoomed in
+    var hit = ele.data("hit");
+    return Math.max(hit * shrink, Math.min(hit, 24 / ele.cy().zoom()));
+  }
+  function gap(ele) { return (drawn(ele) - hitSize(ele)) / 2; } // from the hit area to the shape
   function labelBox(p, h, w, s) { // on screen: p the node's centre, h its drawn half-size, w the label's width
     if (s === "b") return [p.x - w / 2, p.y + h - 2, p.x + w / 2, p.y + h + 20];
     if (s === "t") return [p.x - w / 2, p.y - h - 20, p.x + w / 2, p.y - h + 2];
@@ -147,6 +160,7 @@
     var z = cy.zoom(), W = cy.width(), H = cy.height(), taken = [], named = [], next = {}, order = {}, k = 0;
     var shown = things().filter(function (n) { return !n.hasClass("off"); });
     lastZoom = z;
+    shrink = shrinkAt(z);
     var bodies = {}; // each node as drawn
     shown.forEach(function (n) {
       var p = n.renderedPosition(), h = drawn(n) * z / 2 + 1;
@@ -208,8 +222,8 @@
   function styles() {
     return [
       { selector: "node", style: {
-        "width": "data(hit)", "height": "data(hit)", "shape": "ellipse", "background-opacity": 0, "border-width": 0,
-        "background-image": "data(img)", "background-fit": "none", "background-width": "24px", "background-height": "24px",
+        "width": hitSize, "height": hitSize, "shape": "ellipse", "background-opacity": 0, "border-width": 0,
+        "background-image": "data(img)", "background-fit": "none", "background-width": shrunk(24), "background-height": shrunk(24),
         "background-clip": "none", "bounds-expansion": 4, "label": "data(lab)", "font-size": fixed(12), "color": colours.ink,
         "font-family": "system-ui, sans-serif",
         "text-valign": function (ele) { var s = side(ele); return s === "b" ? "bottom" : s === "t" ? "top" : "center"; },
@@ -226,17 +240,10 @@
         // nodes without hiding them.
         "text-outline-color": colours.paper, "text-outline-width": fixed(3), "text-outline-opacity": 0.9,
         "overlay-opacity": 0, "underlay-color": colours.ink,
-        "underlay-opacity": 0, "underlay-padding": 5, "underlay-shape": "ellipse",
+        "underlay-opacity": 0, "underlay-padding": shrunk(5), "underlay-shape": "ellipse",
         // areas' discs under the lines, the lines under the nodes; named nodes above the rest, the
         // more important higher
         "z-index-compare": "manual", "z-index": function (ele) { return (ele.data("z") || 0) + 2; },
-      } },
-      { selector: "node[ha]", style: { // a ring's labels point outwards (phones), long names on two lines
-        "text-halign": "data(ha)", "text-valign": "data(va)", "text-wrap": "wrap",
-        "text-max-width": function (ele) { return ele.data("ha") === "center" ? 150 : 84; },
-        "text-justification": function (ele) { var h = ele.data("ha"); return h === "right" ? "left" : h === "left" ? "right" : "center"; },
-        "text-margin-x": function (ele) { var h = ele.data("ha"); return (h === "right" ? 5 : h === "left" ? -5 : 0) / ele.cy().zoom(); },
-        "text-margin-y": function (ele) { var v = ele.data("va"); return (v === "top" ? -3 : v === "bottom" ? 3 : 0) / ele.cy().zoom(); },
       } },
       { selector: "node.near", style: { "z-index": 1500 } }, // a chosen node's neighbours above the dimmed rest
       { selector: "node.hover, node.on", style: { "z-index": 2000 } },
@@ -245,25 +252,26 @@
       { selector: "node.on", style: { "underlay-opacity": 0.16 } },
       // A node the app marks (``mark``, e.g. what Claude recalled): a ring of the app's colour.
       { selector: "node[mark > 0]", style: { "underlay-color": colours.series, "underlay-opacity": 0.3,
-        "underlay-padding": 7 } },
+        "underlay-padding": shrunk(7) } },
       { selector: "edge", style: {
         // to each node's centre, under its circle: the line meets the circle, not the larger hit area
         "source-endpoint": "inside-to-node", "target-endpoint": "inside-to-node",
-        "width": 1, "line-color": colours.muted, "curve-style": "straight", "overlay-opacity": 0, "font-size": fixed(11),
+        "width": thin(1), "line-color": colours.muted, "curve-style": "straight", "overlay-opacity": 0, "font-size": fixed(11),
         "font-family": "system-ui, sans-serif", "color": colours.ink, "text-outline-color": colours.paper,
         "text-outline-width": fixed(3), "text-outline-opacity": 0.9, "text-rotation": "autorotate",
         "z-index-compare": "manual", "z-index": 1,
       } },
-      { selector: "edge.fact", style: { "width": 1.5, "line-color": colours.series } },
+      { selector: "edge.fact", style: { "width": thin(1.5), "line-color": colours.series } },
       { selector: "edge", style: { "opacity": 0.45 } }, // quiet until a node is hovered or chosen
       { selector: "edge.fact", style: { "opacity": 0.3 } },
       { selector: "edge.link", style: { "opacity": 0.18 } }, // your links quieter than what the app learned
+      { selector: "edge.far", style: { "opacity": 0.06 } }, // zoomed in, to a name off screen
       { selector: "edge.hover, edge.on, edge.near, edge.lit", style: { "opacity": 1 } },
       { selector: "edge.past", style: { "line-style": "dashed" } },
       { selector: "edge.disputed", style: { "line-color": colours.rose, "label": "!", "color": colours.rose } },
       { selector: "edge.fact.hover, edge.fact.on", style: { "label": "data(label)" } }, // the panel lists the rest
       { selector: "edge.disputed.hover, edge.disputed.on", style: { "label": "data(flag)" } },
-      { selector: "edge.on", style: { "width": 2.5 } },
+      { selector: "edge.on", style: { "width": thin(2.5) } },
       { selector: "node.hull", style: { // an area: a soft disc under its nodes, its name inside the top
         "shape": "ellipse", "width": "data(w)", "height": "data(w)", "background-color": colours.soft,
         "background-opacity": 1, "background-image": "none", "border-width": 1, "border-color": colours.line,
@@ -272,6 +280,7 @@
         "text-outline-width": 0, "z-index-compare": "manual", "z-index": 0, "events": "no",
       } },
       { selector: ".dim", style: { "opacity": 0.14 } },
+      { selector: "edge.far.dim", style: { "opacity": 0.04 } },
       { selector: "edge.faint", style: { "opacity": 0.03 } },
       { selector: ".off", style: { "display": "none" } },
     ];
@@ -365,9 +374,12 @@
     var s = scale(), els = [], have = {};
     drawScale = s;
     forgetZoom();
-    var placed = data.nodes.filter(function (n) { return typeof n.x === "number"; }).length;
-    var laid = placed < data.nodes.length / 2 && data.nodes.length > 2 ? settle(data.nodes, data.edges) : null;
-    data.nodes.forEach(function (n) {
+    fitZoom = 0;
+    // With a sky to zoom into, as many as the screen holds; the rest come in as it's zoomed.
+    var nodes = data.sky > data.nodes.length ? data.nodes.slice(0, budget()) : data.nodes;
+    var placed = nodes.filter(function (n) { return typeof n.x === "number"; }).length;
+    var laid = placed < nodes.length / 2 && nodes.length > 2 ? settle(nodes, data.edges) : null;
+    nodes.forEach(function (n) {
       var el = nodeElement(n, data);
       var p = laid ? laid[n.id] : typeof n.x === "number" ? { x: n.x, y: n.y } : seeded(n.id);
       el.position = { x: p.x * s, y: p.y * s };
@@ -382,7 +394,8 @@
     if (cy) cy.destroy();
     cy = window.cytoscape({
       container: canvas, elements: els, style: styles(), layout: { name: "preset" },
-      minZoom: 0.2, maxZoom: 3, boxSelectionEnabled: false, autoungrabify: !physical(), selectionType: "single",
+      minZoom: 0.2, maxZoom: 3, boxSelectionEnabled: false, autoungrabify: !physical() || coarse.matches,
+      selectionType: "single",
     });
     lastZoom = styledZoom = null;
     wire();
@@ -390,6 +403,7 @@
     applyHidden();
     startPhysics(true);
     cy.fit(undefined, 24);
+    fitZoom = cy.zoom();
     placeLabels();
     if (focus) select(focus, false);
     askSky(data);
@@ -478,12 +492,19 @@
   var FORCE = { room: 7, charge: -30, reach: 200, link: 30, across: 0.02, pull: 0.2, spread: 15, gap: 100 };
   var sim = null, simNodes = [], simAt = {}, dragged = null, labelled = 0, squeeze = 1, centres = {};
   var physicsUrls = (root.getAttribute("data-physics") || "").split(/\s+/).filter(Boolean);
-  function physical() { return !!(window.d3 && window.d3.forceSimulation) && !phone.matches; }
+  function physical() { return !!(window.d3 && window.d3.forceSimulation); }
   function stopPhysics() {
     if (sim) sim.stop();
     sim = null; simNodes = []; simAt = {}; dragged = null;
   }
   function home(o) { return centres[o.area] || o; } // a name in an area with no centre stays where it is
+  // A name as the physics has it: as big as it's drawn at the zoom that brought it in, or as on the
+  // whole map.
+  function particle(n) {
+    var p = n.position(), k = zoomed[n.id()] || 1;
+    return { id: n.id(), x: p.x, y: p.y, area: (n.data("raw") || {}).area || "", r: size(n) / 2 * k,
+      pad: FORCE.room / 2 * k, ele: n };
+  }
 
   // The springs between the names simulated: weaker for well-linked names, and between two areas.
   function springs() {
@@ -508,8 +529,7 @@
     var next = [], at = {};
     things().forEach(function (n) {
       if (n.hasClass("off")) return;
-      var o = simAt[n.id()], p = n.position();
-      if (!o) o = { id: n.id(), x: p.x, y: p.y, area: (n.data("raw") || {}).area || "", r: drawn(n) / 2 };
+      var o = simAt[n.id()] || particle(n);
       o.ele = n;
       next.push(o);
       at[o.id] = o;
@@ -551,7 +571,7 @@
     if (!cy || !physical()) return;
     var d3 = window.d3;
     simNodes = things().filter(function (n) { return !n.hasClass("off"); }).map(function (n) {
-      var p = n.position(), o = { id: n.id(), x: p.x, y: p.y, area: (n.data("raw") || {}).area || "", r: drawn(n) / 2, ele: n };
+      var o = particle(n);
       simAt[o.id] = o;
       return o;
     });
@@ -566,7 +586,7 @@
       .force("link", d3.forceLink(springs()).distance(function (l) { return FORCE.link + l.source.r + l.target.r; })
         .strength(function (l) { return l.strength; }))
       .force("charge", d3.forceManyBody().strength(FORCE.charge).distanceMax(FORCE.reach))
-      .force("collide", d3.forceCollide(function (o) { return o.r + FORCE.room / 2; }).iterations(2))
+      .force("collide", d3.forceCollide(function (o) { return o.r + o.pad; }).iterations(2))
       .force("x", d3.forceX(function (o) { return home(o).x; }).strength(FORCE.pull))
       .force("y", d3.forceY(function (o) { return home(o).y; }).strength(FORCE.pull))
       .on("tick", function () { paint(false); })
@@ -619,12 +639,17 @@
   // how many (``sky``), and the rest come after: each where the server put it, moved as the physics
   // moved the drawn names nearest it in its area. Each follows the drawn name nearest it while the
   // map moves, is placed again when it comes to rest, and is nudged clear of the rest when drawn.
-  // Zoomed in, the most important names in view are drawn, never more than LOD on screen with those
-  // always there: like a telescope, less important names come in where you look and go as you zoom
+  // Zoomed in, the most important names in view are drawn, never more on screen than it holds with
+  // those always there: like a telescope, less important names come in where you look and go as you zoom
   // out. The default view's names stay, and so do those asked for (a search, "Show connections", a
   // click). A name comes in where it belongs, and nothing else moves.
-  var LOD = 150;
-  var sky = null, base = {}, kept = {}, zoomed = {}, drawScale = 1;
+  var sky = null, base = {}, kept = {}, zoomed = {}, drawScale = 1; // zoomed: each name's shrink when it came in
+
+  // How many names the map holds on screen: 150 on a laptop's, fewer on a phone's.
+  function budget() {
+    var r = canvas.getBoundingClientRect();
+    return Math.round(Math.max(60, Math.min(150, r.width * r.height / 1800)));
+  }
 
   function forgetZoom() { // a new map: only the default view's names, nothing marked, and the sky to place again
     marked = null;
@@ -636,7 +661,7 @@
   function placeAgain() { if (sky && sky.placed) placeSky(); } // the map came to rest
 
   function askSky(data) {
-    if (!(data.sky > data.nodes.length) || phone.matches) return;
+    if (!(data.sky > data.nodes.length)) return;
     var ready = sky ? Promise.resolve(sky) : get(withQuery(urls.graph, { sky: 1 }), "json").then(function (d) {
       if (!d.nodes || !d.nodes.length) return null;
       sky = { order: [], at: {}, around: {}, total: d.total || d.nodes.length, placed: false };
@@ -664,7 +689,7 @@
   }
 
   function placeSky() {
-    if (!cy || !sky || phone.matches) return;
+    if (!cy || !sky) return;
     var f = drawScale * squeeze, refs = [], byArea = {};
     things().forEach(function (n) { // each name shown: where the server put it, and how far the physics moved it
       var raw = n.data("raw") || {};
@@ -692,17 +717,18 @@
   }
 
   // Names about to be drawn, apart from each other and from the names in view, each as near its
-  // spot as it can be; those drawn stay where they are.
-  function nudge(spots) {
+  // spot as it can be; those drawn stay where they are. All k times their size: 1 for names that
+  // stay at every zoom, the zoom's shrink for those it brings in, which fit where it opened space.
+  function nudge(spots, k) {
     var d3 = window.d3, ext = cy.extent(), m = 60, bodies = [];
     things().forEach(function (n) {
       var p = n.position();
       if (n.hasClass("off") || p.x < ext.x1 - m || p.x > ext.x2 + m || p.y < ext.y1 - m || p.y > ext.y2 + m) return;
-      bodies.push({ x: p.x, y: p.y, fx: p.x, fy: p.y, tx: p.x, ty: p.y, r: drawn(n) / 2 });
+      bodies.push({ x: p.x, y: p.y, fx: p.x, fy: p.y, tx: p.x, ty: p.y, r: size(n) / 2 * k });
     });
-    var loose = spots.map(function (s) { return { x: s.x, y: s.y, tx: s.x, ty: s.y, r: s.r, s: s }; });
+    var loose = spots.map(function (s) { return { x: s.x, y: s.y, tx: s.x, ty: s.y, r: s.r * k, s: s }; });
     var spread = d3.forceSimulation(bodies.concat(loose)).stop().alphaDecay(0.15)
-      .force("collide", d3.forceCollide(function (b) { return b.r + FORCE.room / 2; }).iterations(2))
+      .force("collide", d3.forceCollide(function (b) { return b.r + FORCE.room / 2 * k; }).iterations(2))
       .force("x", d3.forceX(function (b) { return b.tx; }).strength(0.3))
       .force("y", d3.forceY(function (b) { return b.ty; }).strength(0.3));
     for (var i = 0; i < 30; i++) spread.tick();
@@ -723,7 +749,7 @@
 
   // Names from the sky drawn, with their lines to names already drawn; faded in, unless less motion
   // is asked for or something is chosen (it would fade in bright, then dim).
-  function addFromSky(ids) {
+  function addFromSky(ids, k) {
     var els = [], lines = {}, have = {};
     ids.forEach(function (id) { have[id] = true; });
     function there(id) { return have[id] || cy.getElementById(id).length > 0; }
@@ -731,7 +757,7 @@
       var o = sky.at[id], at = where(o);
       return { x: at.x, y: at.y, r: SIZE[o.n.importance || 1] / 2 };
     });
-    if (physical()) nudge(spots);
+    if (physical()) nudge(spots, k);
     ids.forEach(function (id, i) {
       var o = sky.at[id], el = nodeElement(o.n, overview);
       el.position = { x: spots[i].x, y: spots[i].y };
@@ -764,19 +790,19 @@
       delete zoomed[id];
       if (!here) add.push(id);
     });
-    if (add.length) addFromSky(add);
+    if (add.length) addFromSky(add, 1);
     drawnChanged();
     renderMore(overview);
   }
 
   // The names the zoom shows: in view (and a little beyond), the chosen name's neighbours first, then
-  // the most important, until there are LOD on screen with those always drawn. True if it changed
+  // the most important, until the screen holds what it can (budget) with those always drawn. True if it changed
   // what's drawn (and placed the names).
   function lod() {
-    if (!cy || !sky || !sky.placed || phone.matches) return false;
+    if (!cy || !sky || !sky.placed) return false;
     var ext = cy.extent(), mx = ext.w * 0.05, my = ext.h * 0.05;
     function inView(p) { return p.x > ext.x1 - mx && p.x < ext.x2 + mx && p.y > ext.y1 - my && p.y < ext.y2 + my; }
-    var room = LOD, want = {}, first = {}, i;
+    var room = budget(), k = shrinkAt(cy.zoom()), want = {}, first = {}, i;
     things().forEach(function (n) {
       if ((base[n.id()] || kept[n.id()]) && !n.hasClass("off") && inView(n.position())) room--;
     });
@@ -805,50 +831,15 @@
       }
       delete zoomed[id];
     });
-    Object.keys(want).forEach(function (id) { if (!zoomed[id]) { zoomed[id] = true; add.push(id); } });
+    Object.keys(want).forEach(function (id) { if (!zoomed[id]) { zoomed[id] = k; add.push(id); } });
     if (!gone.length && !add.length) return false;
     if (gone.length) cy.remove(gone);
-    if (add.length) addFromSky(add);
+    if (add.length) addFromSky(add, k);
     drawnChanged();
     if (marked) marked();
     else placeLabels();
     renderMore(overview);
     return true;
-  }
-
-  function drawPhone(data, focus) { // the focus and its neighbours in a circle
-    var els = [], have = {}, around = data.nodes.filter(function (n) { return n.id !== focus; }).slice(0, 12);
-    var centre = data.nodes.filter(function (n) { return n.id === focus; })[0];
-    if (!centre) { say("Nothing to show yet."); return; }
-    var box = canvas.getBoundingClientRect(); // drawn at zoom 1: an oval inside the canvas, room left for names
-    var rx = Math.max(50, box.width / 2 - 124), ry = Math.max(90, box.height / 2 - 58);
-    [centre].concat(around).forEach(function (n, i) {
-      var el = nodeElement(n, data);
-      el.classes += " lab";
-      el.data.hit = 30;
-      var a = (i - 1) / Math.max(1, around.length) * Math.PI * 2 - Math.PI / 2;
-      el.position = i === 0 ? { x: 0, y: 0 } : { x: Math.cos(a) * rx, y: Math.sin(a) * ry };
-      if (i > 0) { // the label on the far side of the node from the centre
-        var c = Math.cos(a), sn = Math.sin(a);
-        el.data.ha = c > 0.2 ? "right" : c < -0.2 ? "left" : "center";
-        el.data.va = el.data.ha !== "center" ? "center" : sn < 0 ? "top" : "bottom";
-      }
-      els.push(el);
-      have[n.id] = true;
-    });
-    data.edges.forEach(function (e) {
-      if (have[e.from] && have[e.to] && (e.from === focus || e.to === focus)) els.push(edgeElement(e));
-    });
-    stopPhysics();
-    if (cy) cy.destroy();
-    cy = window.cytoscape({ container: canvas, elements: els, style: styles(), layout: { name: "preset" },
-      userZoomingEnabled: false, userPanningEnabled: false, autoungrabify: true, boxSelectionEnabled: false });
-    lastZoom = styledZoom = null;
-    wire();
-    cy.zoom(1);
-    cy.center(cy.getElementById(focus));
-    applyHidden();
-    select(focus, false);
   }
 
   // -- selection, focus, expand -------------------------------------------------------------
@@ -858,6 +849,7 @@
   var marked = null;
   function clearMarks(keep) {
     marked = null;
+    pressed(null);
     if (!cy) return;
     cy.elements().removeClass("dim on near faint");
     if (!keep) placeLabels();
@@ -876,14 +868,18 @@
   function select(id, move) {
     var node = cy && cy.getElementById(id);
     if (!node || !node.length) return;
-    if (zoomed[id]) { kept[id] = true; delete zoomed[id]; } // shown by the zoom, now chosen: it stays
+    if (zoomed[id]) { // shown by the zoom, now chosen: it stays, and the physics gives it its room
+      kept[id] = true;
+      delete zoomed[id];
+      if (simAt[id]) { simAt[id].r = size(node) / 2; simAt[id].pad = FORCE.room / 2; }
+    }
     selected = id;
+    if (move !== false) inSight(); // a phone's map scrolled up first, so there's room above the sheet
     // Centred at once, then named: the names are placed where they'll be seen, and a name changed
     // mid-animation can come out blank (Cytoscape keeps the texture it drew while moving).
     if (move === "zoom") zoomTo(node);
-    else if (move !== false) cy.center(node);
+    else if (move !== false) centreOn(node);
     highlight(node);
-    try { localStorage.setItem(memo, id); } catch (e) { /* private browsing */ }
     openPanel(id);
   }
 
@@ -891,9 +887,10 @@
   // never out; at once for anyone who asks for less motion. Names are placed when it lands.
   var moving = false, still = window.matchMedia("(prefers-reduced-motion: reduce)");
   function zoomTo(node) {
-    var bb = node.closedNeighborhood().nodes().boundingBox(), W = cy.width(), H = cy.height();
-    var z = Math.min(cy.maxZoom(), Math.max(cy.zoom(), Math.min(1.6, W / (bb.w + 240), H / (bb.h + 160))));
-    var p = node.position(), pan = { x: W / 2 - p.x * z, y: H / 2 - p.y * z };
+    var bb = node.closedNeighborhood().nodes().boundingBox(), W = cy.width(), band = clear(), H = band.bottom - band.top;
+    var z = Math.min(cy.maxZoom(), Math.max(cy.zoom(),
+      Math.min(1.6, W / (bb.w + Math.min(240, W * 0.4)), H / (bb.h + Math.min(160, H * 0.4)))));
+    var p = node.position(), pan = { x: W / 2 - p.x * z, y: (band.top + band.bottom) / 2 - p.y * z };
     cy.stop();
     if (still.matches) { cy.viewport({ zoom: z, pan: pan }); return; }
     moving = true;
@@ -901,13 +898,54 @@
       complete: function () { moving = false; viewChanged(); } });
   }
 
+  function centreOn(node) { // in the part of the map in sight
+    var band = clear(), p = node.renderedPosition();
+    cy.panBy({ x: cy.width() / 2 - p.x, y: (band.top + band.bottom) / 2 - p.y });
+  }
+
+  // The part of the map in sight on a phone: under the page's sticky header, if any, and above the
+  // sheet as it peeks, top to bottom in the canvas.
+  function clear() {
+    var H = cy.height();
+    if (!phone.matches) return { top: 0, bottom: H };
+    var r = canvas.getBoundingClientRect(), edge = window.innerHeight - Math.min(300, window.innerHeight * 0.42);
+    var top = Math.max(0, under() - r.top), bottom = Math.min(H, edge - r.top);
+    return bottom - top < 120 ? { top: 0, bottom: H } : { top: top, bottom: bottom };
+  }
+  function under() { // the foot of a header that stays at the top of the screen
+    var head = document.querySelector("body > header");
+    return head && /sticky|fixed/.test(window.getComputedStyle(head).position) ? Math.max(0, head.getBoundingClientRect().bottom) : 0;
+  }
+
+  // On a phone, the map at the top of the screen, so a chosen name is seen on it, above the sheet.
+  function inSight() {
+    if (!phone.matches) return;
+    var r = canvas.getBoundingClientRect(), top = under();
+    if (r.top < top - 8 || r.top > top + window.innerHeight * 0.25) window.scrollBy(0, r.top - top - 8);
+  }
+
+  // A finger's tap: the name drawn nearest it, if one is within reach. A mouse takes only what it's on.
+  function closest(at) {
+    if (!coarse.matches || !at) return null;
+    var best = null, reach = 22 * 22;
+    things().forEach(function (n) {
+      if (n.hasClass("off")) return;
+      var p = n.renderedPosition(), dx = p.x - at.x, dy = p.y - at.y, d2 = dx * dx + dy * dy;
+      if (d2 < reach) { reach = d2; best = n; }
+    });
+    return best;
+  }
+
   function clearSelection() {
     selected = null;
     clearMarks();
+    quietFar();
   }
 
   function openPanel(id) {
     panel.classList.add("open");
+    showing = true;
+    sheet("peek");
     body.setAttribute("aria-busy", "true");
     get(withQuery(urls.panel, { id: id }), "html").then(function (html) {
       if (selected !== id) return;
@@ -953,6 +991,8 @@
     selected = null;
     markLine(edge);
     panel.classList.add("open");
+    showing = true;
+    sheet("peek");
     body.textContent = "";
     var head = el("div", "gp-head");
     var h = el("h3", "", e.type === "fact" ?
@@ -1007,17 +1047,59 @@
       });
     body.appendChild(ul);
     panel.classList.add("open");
+    showing = false;
+    sheet("bar");
   }
 
   function kindLabel(kind) { return kind === "other" || kind === "note" ? "" : kind; }
 
+  // -- the phone's sheet ------------------------------------------------------------------------
+  // On phones the panel is a sheet over the foot of the screen: a bar (the most connected) when
+  // nothing is chosen, a peek at what's chosen, or all of it. The handle switches, as does a swipe on
+  // it or a tap on a peek's text. On a laptop the panel sits beside the map and none of this shows.
+  var handle = el("button", "gp-handle"), showing = false, swiped = false, swipeFrom = null;
+  handle.type = "button";
+  panel.insertBefore(handle, body);
+  var overviewButton = el("button", "graph-home", "Overview"); // the way back to the whole map, on it
+  overviewButton.type = "button";
+  overviewButton.setAttribute("data-reset", "1");
+  canvas.parentNode.appendChild(overviewButton);
+  function sheet(state) {
+    panel.setAttribute("data-sheet", state);
+    handle.setAttribute("aria-expanded", state === "full" ? "true" : "false");
+    handle.setAttribute("aria-label", state === "full" ? "Show less" : "Show more");
+    if (state !== "full") panel.scrollTop = 0;
+  }
+  function smaller() { sheet(showing ? "peek" : "bar"); }
+  handle.addEventListener("click", function () {
+    if (swiped) { swiped = false; return; } // a swipe already did it
+    if (panel.getAttribute("data-sheet") === "full") smaller();
+    else sheet("full");
+  });
+  handle.addEventListener("pointerdown", function (evt) {
+    swiped = false;
+    swipeFrom = evt.clientY;
+    try { handle.setPointerCapture(evt.pointerId); } catch (e) { /* released already */ }
+  });
+  handle.addEventListener("pointercancel", function () { swipeFrom = null; });
+  handle.addEventListener("pointerup", function (evt) {
+    if (swipeFrom === null) return;
+    var dy = evt.clientY - swipeFrom, now = panel.getAttribute("data-sheet");
+    swipeFrom = null;
+    if (Math.abs(dy) < 24) return; // a tap: the click does it
+    swiped = true;
+    if (dy < 0) sheet("full");
+    else if (now === "full") smaller();
+    else if (now === "peek") { clearSelection(); closePanel(); }
+  });
+  panel.addEventListener("click", function (evt) { // a peek's text opens all of it
+    if (!phone.matches || panel.getAttribute("data-sheet") !== "peek") return;
+    if (evt.target.closest("a, button, summary, input, label")) return;
+    sheet("full");
+  });
+
   function focus(id) { // centre on a node, fetching it and its neighbours if they aren't drawn
-    if (phone.matches) {
-      get(withQuery(urls.graph, { focus: id, near: 12 }), "json").then(function (d) {
-        if (d.nodes && d.nodes.length) drawPhone(d, id);
-      }).catch(function () { say("This couldn't be loaded. Try again in a moment."); });
-      return;
-    }
+    inSight(); // at once, while the names are fetched
     if (cy && cy.getElementById(id).length) { select(id); return; }
     if (sky && sky.placed && sky.at[id]) { bring([id]); select(id, "zoom"); return; }
     expand(id, true);
@@ -1083,9 +1165,22 @@
     if (sim) startPhysics(false); // what's left settles again, without what's hidden
   }
 
+  // A filter's names that only the sky has are drawn first (at most 60), so all of them light up.
+  function bringFiltered(f) {
+    if (!sky || !sky.placed || !/^(nodes|edges):/.test(f)) return;
+    var field = f.slice(6), ids = {};
+    if (f.charAt(0) === "n") sky.order.forEach(function (id) { if (sky.at[id].n[field]) ids[id] = 1; });
+    else Object.keys(sky.around).forEach(function (id) {
+      sky.around[id].forEach(function (e) { if (e[field]) { ids[e.from] = 1; ids[e.to] = 1; } });
+    });
+    var add = sky.order.filter(function (id) { return ids[id] && !cy.getElementById(id).length; });
+    if (add.length) bring(add.slice(0, 60));
+  }
+
   function filterBy(f) {
     if (!cy) return;
     clearMarks(true);
+    bringFiltered(f);
     var hit;
     if (f === "facts") hit = cy.edges(".fact");
     else if (f === "disputed") hit = cy.edges(".disputed").union(cy.nodes().filter(function (n) { return n.data("disputed") > 0; }));
@@ -1103,7 +1198,14 @@
     cy.edges().not(hit).addClass("faint"); // hundreds of dimmed lines still read as a knot: all but gone
     hit.addClass("near");
     marked = function () { filterBy(f); };
+    pressed(f);
     placeLabels();
+  }
+
+  function pressed(f) { // the tile whose filter is on, if any
+    summary.querySelectorAll("[data-filter]").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-filter") === f ? "true" : "false");
+    });
   }
 
   // The counts: a line ("412 notes · 3 orphans"), or on the graph's own tab a row of tiles, each
@@ -1114,7 +1216,7 @@
     summary.classList.toggle("tiles", tiles && (data.summary || []).length > 0);
     (data.summary || []).forEach(function (item, i) {
       var part = item.filter ? el("button", (tiles ? "tile" : "link") + " gs-item") : el("span", (tiles ? "tile " : "") + "gs-item");
-      if (item.filter) { part.type = "button"; part.setAttribute("data-filter", item.filter); }
+      if (item.filter) { part.type = "button"; part.setAttribute("data-filter", item.filter); part.setAttribute("aria-pressed", "false"); }
       if (tiles) {
         part.appendChild(el("span", "n", typeof item.n === "number" ? item.n.toLocaleString() : String(item.n)));
         part.appendChild(el("span", "l", item.head || item.label));
@@ -1188,28 +1290,51 @@
 
   function renderMore(data) {
     if (!data || !(data.more > 0)) { more.textContent = ""; return; }
-    var total = data.total.toLocaleString(), extra = Object.keys(zoomed).length > 0 ||
-      Object.keys(kept).some(function (id) { return !base[id]; });
+    var total = data.total.toLocaleString(), top = Object.keys(base).length || data.nodes.length,
+      extra = Object.keys(zoomed).length > 0 || Object.keys(kept).some(function (id) { return !base[id]; });
     if (cy && sky && sky.placed && extra) more.textContent = "Showing " + things().not(".off").length + " of " + total +
       ". Zoom in to see more.";
-    else if (cy && sky && sky.placed) more.textContent = "Showing the " + data.nodes.length + " most connected of " + total +
+    else if (cy && sky && sky.placed) more.textContent = "Showing the " + top + " most connected of " + total +
       ". Zoom in to see more, or find others with the filter.";
-    else more.textContent = "Showing the " + data.nodes.length + " most connected of " + total + ". Find others with the filter.";
+    else more.textContent = "Showing the " + top + " most connected of " + total + ". Find others with the filter.";
   }
 
   // -- events -------------------------------------------------------------------------------
 
-  function viewChanged() { if (!lod()) placeLabels(); } // the zoom's names, then everyone's labels
+  function viewChanged() { // the zoom's names, then everyone's labels
+    if (!lod()) placeLabels();
+    quietFar();
+  }
+
+  // Zoomed in past the whole map, a line to a name off screen is faint, and the way back to the
+  // whole map shows.
+  function quietFar() {
+    if (!cy) return;
+    var ext = cy.extent(), m = Math.max(ext.w, ext.h) * 0.1, close = cy.zoom() > fitZoom * 1.15;
+    function out(n) { var p = n.position(); return p.x < ext.x1 - m || p.x > ext.x2 + m || p.y < ext.y1 - m || p.y > ext.y2 + m; }
+    cy.batch(function () {
+      cy.edges().forEach(function (e) {
+        var far = close && (out(e.source()) || out(e.target()));
+        if (far !== e.hasClass("far")) e.toggleClass("far", far);
+      });
+    });
+    canvas.parentNode.classList.toggle("moved", close || selected !== null);
+  }
 
   function wire() {
-    cy.on("tap", "node", function (evt) {
-      if (phone.matches) { focus(evt.target.id()); return; }
-      select(evt.target.id(), "zoom");
+    cy.on("tap", "node", function (evt) { select((closest(evt.renderedPosition) || evt.target).id(), "zoom"); });
+    cy.on("dbltap", "node", function (evt) { if (!coarse.matches) expand(evt.target.id(), false); });
+    cy.on("tap", "edge", function (evt) {
+      var near = closest(evt.renderedPosition); // a finger on a line beside a name means the name
+      if (near) select(near.id(), "zoom");
+      else edgePanel(evt.target);
     });
-    cy.on("dbltap", "node", function (evt) { if (!phone.matches) expand(evt.target.id(), false); });
-    cy.on("tap", "edge", function (evt) { edgePanel(evt.target); });
     cy.on("tap", function (evt) {
-      if (evt.target === cy && !phone.matches) { clearSelection(); closePanel(); }
+      if (evt.target !== cy) return;
+      var near = closest(evt.renderedPosition);
+      if (near) { select(near.id(), "zoom"); return; }
+      clearSelection();
+      closePanel();
     });
     cy.on("mouseover", "node", function (evt) {
       evt.target.addClass("hover");
@@ -1259,9 +1384,17 @@
     var t = evt.target.closest ? evt.target.closest("[data-focus],[data-expand],[data-close],[data-filter],[data-reset],[data-layer-toggle]") : null;
     if (!t || !root.contains(t)) return;
     if (t.hasAttribute("data-focus")) { evt.preventDefault(); focus(t.getAttribute("data-focus")); hidePicks(); }
-    else if (t.hasAttribute("data-expand")) { evt.preventDefault(); expand(t.getAttribute("data-expand"), false); }
+    else if (t.hasAttribute("data-expand")) {
+      evt.preventDefault();
+      expand(t.getAttribute("data-expand"), false);
+      if (phone.matches) smaller(); // the map, to see them
+    }
     else if (t.hasAttribute("data-close")) { evt.preventDefault(); clearSelection(); closePanel(); }
-    else if (t.hasAttribute("data-filter")) { evt.preventDefault(); filterBy(t.getAttribute("data-filter")); }
+    else if (t.hasAttribute("data-filter")) { // a second press shows everything again
+      evt.preventDefault();
+      if (t.getAttribute("aria-pressed") === "true") clearMarks();
+      else filterBy(t.getAttribute("data-filter"));
+    }
     else if (t.hasAttribute("data-reset")) { evt.preventDefault(); start(); }
   });
 
@@ -1339,14 +1472,8 @@
         return;
       }
       renderKey(data);
-      renderMore(data);
-      var last = null;
-      try { last = localStorage.getItem(memo); } catch (e) { /* private browsing */ }
-      if (phone.matches) {
-        focus(last && data.nodes.some(function (n) { return n.id === last; }) ? last : data.nodes[0].id);
-        return;
-      }
       draw(data, null);
+      renderMore(data);
       listing();
     }).catch(function () { say("The graph couldn't be loaded. Try again in a moment."); });
   }
