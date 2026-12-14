@@ -43,6 +43,8 @@ button.tile.gs-item[aria-pressed="true"] { border-color:var(--accent, var(--fg))
   box-shadow:0 8px 24px rgba(14,14,16,.12); max-height:320px; overflow:auto; font-size:14px; }
 .graph-picks li { display:flex; align-items:baseline; gap:6px; padding:2px 4px; }
 .graph-picks button.link { padding:4px 2px; text-align:left; color:var(--fg); }
+.graph-picks .graph-picks-head { padding:8px 4px 2px; border-top:1px solid var(--line); margin-top:4px; }
+.graph-picks .graph-picks-head:first-child { border-top:0; margin-top:0; padding-top:2px; }
 
 /* the panel */
 .graph-panel { min-width:0; max-height:min(68vh, 640px); min-height:420px; overflow:auto; padding:14px 16px;
@@ -69,6 +71,9 @@ button.tile.gs-item[aria-pressed="true"] { border-color:var(--accent, var(--fg))
 .gp-facts dd .when, .gp-facts dd .src { display:block; color:var(--muted); font-size:12px; }
 .gp-facts dd .src a { color:var(--muted); }
 .gp-quote { margin:2px 0 0; color:var(--fg-soft, var(--fg)); font-size:13px; }
+.gp-about { margin:4px 0 0; line-height:1.5; overflow-wrap:anywhere; }
+.gp-about-src summary { cursor:pointer; width:max-content; max-width:100%; }
+.gp-about-src .gp-list { margin:4px 0 6px; }
 .gp-flag { color:var(--rose, var(--err)); font-weight:600; }
 .gp-foot { margin:16px 0 0; padding-top:10px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
 .gp-actions { display:flex; flex-wrap:wrap; gap:6px 14px; margin:8px 0 0; }

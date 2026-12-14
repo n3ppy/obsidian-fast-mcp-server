@@ -882,7 +882,13 @@
         get(withQuery(urls.find, { q: q }), "json").then(function (found) {
           if (mine !== asked) return;
           picks.textContent = "";
-          (found || []).slice(0, 12).forEach(function (f) {
+          // Name matches, then any the server groups under a heading of its own ("Close in meaning").
+          var section = "";
+          (found || []).slice(0, 20).forEach(function (f) {
+            if ((f.section || "") !== section) {
+              section = f.section || "";
+              if (section) picks.appendChild(el("li", "graph-picks-head muted small", section));
+            }
             var li = el("li"), b = el("button", "link", f.name);
             b.type = "button";
             b.setAttribute("data-focus", f.id);
